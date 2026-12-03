@@ -108,7 +108,7 @@ flowchart LR
 1. **Map the task (`recall`)**
    `recall` finds the symbols that match the prompt, then spreads relevance (`p`) along calls, database reads and writes, and cross-repo HTTP links. Connected schemas, middleware, and screens show up even when they share no words with the prompt. A clearer prompt lands on a tighter map.
    - **Runtime traces.** `evariste run -- pytest` records real Python calls with `sys.monitoring` (no edits to your code): who called whom, which dict keys were passed, and where an exception unwound. Those paths mix into the same diffusion.
-   - **How sure, and how big.** The map comes with a coverage probability (`p=0.71`) and a size (`small`, `medium`, `hard`), so a small edit can stay on a fast model.
+   - **How big, and how sure.** The map comes with a score `p` (`p=0.71`) and a size (`small`, `medium`, `hard`), so a small edit can stay on a fast model. `p` ranks the map and picks a tier. It is not a calibrated probability of being right yet: in the 40-commit backend replay, the rate of "hard" changes stayed between 22% and 38% across `p` bins, so it does not track risk closely. The diffusion constants (restart `0.22`, prior `2.0`, runtime boosts `1.75×` and `2.0×`) are hand-set, not learned.
 
 2. **Read less (`excerpt`, `contracts`, `inspect`, `trace`)**
    Tool output stays small on purpose:
@@ -185,4 +185,4 @@ Six languages, one graph. The goal is to go a bit past a stock tree-sitter, so t
 Source-available under the **[Functional Source License, Version 1.1, Apache 2.0 Future License (`FSL-1.1-ALv2`)](./LICENSE)** ([fsl.software](https://fsl.software)).
 
 - **Internal and personal use.** Use, modify, and self-host it for personal projects, company engineering, teaching, and research that does not compete with it. Each release becomes **Apache 2.0** two years after publication.
-- **No competing product.** A commercial product or hosted service that substitutes for Évariste is not allowed under `FSL-1.1-ALv2`. Hosted team workspaces are at **[evariste.co](https://evariste.co)**. Licensing: **[licensing@evariste.co](mailto:licensing@evariste.co)**.
+- **No competing product.** A commercial product or hosted service that substitutes for Évariste is not allowed under `FSL-1.1-ALv2`. Hosted team workspaces are at **[evariste.co](https://evariste.co)**. Licensing: **[licensing@evariste.co](mailto:n@evariste.co)**.
