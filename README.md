@@ -4,7 +4,7 @@
 
 # Évariste
 
-### Structural code-graph engine, MCP server, and local workbench for coding agents
+### Code-graph engine, MCP server, and local workbench for coding agents
 
 Give your coding agent a complete map of your codebase **before** it opens a single file.
 
