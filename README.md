@@ -4,53 +4,50 @@
 
 # Évariste
 
-### Code-Graph GPS, MCP Server, and Local Workbench for AI Coding Agents
+### Structural code-graph engine, MCP server, and local workbench for coding agents
 
 Give your coding agent a complete map of your codebase **before** it opens a single file.
 
-[Real Numbers & Benchmarks](#real-numbers--benchmark-disclaimer) · [Why Évariste](#why-évariste-exists) · [MCP Tools & Workflow](#mcp-tools--typical-workflow) · [Visual Workbench](#visual-workbench-evariste-ui) · [Quick Install](#quick-install) · [Languages & Limitations](#languages-supported--current-limitations) · [License](#license)
+[Real numbers](#real-numbers-and-the-benchmark-disclaimer) · [Why it exists](#why-it-exists) · [MCP tools and workflow](#mcp-tools-and-a-typical-request) · [Workbench](#the-workbench-evariste-ui) · [Install](#install) · [Languages](#languages-and-where-it-is-still-thin) · [License](#license)
 
 [![License: FSL-1.1-ALv2](https://img.shields.io/badge/License-FSL--1.1--ALv2-d4a72c?style=flat-square)](./LICENSE)
 [![Package: evariste](https://img.shields.io/badge/pip-evariste-2563eb?style=flat-square)](https://github.com/evariste-graph/evariste)
 [![UI: evariste-ui](https://img.shields.io/badge/Workbench-evariste--ui-0ea5e9?style=flat-square)](https://github.com/evariste-graph/evariste-ui)
-[![MCP Tools: 11](https://img.shields.io/badge/MCP_Tools-11-10b981?style=flat-square)](#mcp-tools--typical-workflow)
-[![Platforms: macOS | Linux | Windows](https://img.shields.io/badge/Platform-macOS_%7C_Linux_%7C_Windows-64748b?style=flat-square)](#quick-install)
+[![MCP Tools: 11](https://img.shields.io/badge/MCP_Tools-11-10b981?style=flat-square)](#mcp-tools-and-a-typical-request)
+[![Platforms: macOS | Linux | Windows](https://img.shields.io/badge/Platform-macOS_%7C_Linux_%7C_Windows-64748b?style=flat-square)](#install)
 
-[![Claude Code](https://img.shields.io/badge/Claude_Code-D97757?style=flat-square&logo=anthropic&logoColor=white)](#quick-install)
-[![Cursor](https://img.shields.io/badge/Cursor-000000?style=flat-square)](#quick-install)
-[![Codex](https://img.shields.io/badge/Codex-10A37F?style=flat-square&logo=openai&logoColor=white)](#quick-install)
-[![Windsurf](https://img.shields.io/badge/Windsurf-09B6A2?style=flat-square)](#quick-install)
-[![Gemini CLI](https://img.shields.io/badge/Gemini_CLI-4285F4?style=flat-square&logo=google&logoColor=white)](#quick-install)
-[![GitHub Copilot](https://img.shields.io/badge/GitHub_Copilot-24292F?style=flat-square&logo=github&logoColor=white)](#quick-install)
+[![Claude Code](https://img.shields.io/badge/Claude_Code-D97757?style=flat-square&logo=anthropic&logoColor=white)](#install)
+[![Cursor](https://img.shields.io/badge/Cursor-000000?style=flat-square)](#install)
+[![Codex](https://img.shields.io/badge/Codex-10A37F?style=flat-square&logo=openai&logoColor=white)](#install)
+[![Windsurf](https://img.shields.io/badge/Windsurf-09B6A2?style=flat-square)](#install)
+[![Gemini CLI](https://img.shields.io/badge/Gemini_CLI-4285F4?style=flat-square&logo=google&logoColor=white)](#install)
+[![GitHub Copilot](https://img.shields.io/badge/GitHub_Copilot-24292F?style=flat-square&logo=github&logoColor=white)](#install)
 
 <br />
 
-<img src="assets/demo.gif" alt="Évariste MCP Tools & Workbench in Action" width="100%" />
+<img src="assets/demo.gif" alt="Évariste MCP tools and workbench" width="100%" />
 
 </div>
 
 ---
 
-## Real Numbers & Benchmark Disclaimer
+## Real numbers and the benchmark disclaimer
 
-> **Disclaimer on real numbers:** The numbers below come from real benchmarks on production repositories, not synthetic demos. Savings are largest on multi-file and cross-repo tasks where an agent would otherwise `grep` and read 5–15 files. On a small single-file edit where you already name the file in your prompt, savings are smaller (`~50–75%`), and accuracy varies by language maturity (see [Languages & Limitations](#languages-supported--current-limitations)).
+> **On the numbers.** Day to day, on large turns, Évariste saves about **30 to 40%** of tokens, and the code comes out cleaner. The table below is a harder comparison: the compressed change map against opening every touched file in full. That gap is biggest on multi-file and cross-repo tasks, where an agent would otherwise `grep` and read 5–15 files. On a small edit where you already name the file, the saving is smaller (`~50–75%` against a full-file read). Accuracy also depends on the language (see [languages](#languages-and-where-it-is-still-thin)). These runs are on real repositories, not toy fixtures.
 
 | Benchmark | Without Évariste | With Évariste (`recall`) | Notes |
 |---|---|---|---|
-| **Cross-Repo Task A/B** (`claude-sonnet-4-5`, `1,807` nodes) | **`9,071` input tokens** · `27.7 s` · `0/7` symbols found (hit step limit) | **`700` input tokens (`-92%`)** · **`5.4 s` (`5.1×` faster)** · `4/7` symbols on Turn 0 (F1 `0.67`) | Tracing a 7-symbol change across a Python API route and React frontend caller. |
-| **Commit Replay: Python** (`40` real commits) | **`~20k–80k` raw file tokens** to read modified files in full | **`90%` commit hit rate** (`56%` symbol recall, `68%` area touch) in **`~2.2k` tokens** | Evaluated on the parent tree (`<sha>~1`) using only the commit message as the prompt. |
-| **Commit Replay: C# & TS** (`47` C# + `44` TS commits) | **`~15k–60k` raw file tokens** | **C#**: **`60%` hit rate** (`30%` symbol recall)<br/>**TS**: **`55%` hit rate** (`28%` symbol recall) | Lower than Python today because C# uses a v0 static parser (no DI wiring) and runtime tracing is Python-only. |
-| **24-Turn Multi-Repo Session** (`5,468` nodes, `assets/savings.png`) | **`168k` tokens** (raw size of touched files) | **`3k` tokens sent (`165k` saved, `-98%`)** | Compressed Change Maps + AST skeletons + session deduplication across 24 prompts. |
+| **Cross-repo task** (`claude-sonnet-4-5`, `1,807` nodes) | **`9,071` input tokens** · `27.7 s` · `0/7` symbols found (hit step limit) | **`700` input tokens (`-92%`)** · **`5.4 s` (`5.1×` faster)** · `4/7` symbols on turn 0 (F1 `0.67`) | A 7-symbol change across a Python route and its React caller. |
+| **Commit replay: Python** (`40` real commits) | **`~20k–80k` raw file tokens** to read the modified files | **`90%` commit hit rate** (`56%` symbol recall, `68%` area touch) in **`~2.2k` tokens** | Parent tree (`<sha>~1`), prompt is only the commit subject. |
+| **Commit replay: C# and TypeScript** (`47` C# + `44` TS commits) | **`~15k–60k` raw file tokens** | **C#**: **`60%` hit rate** (`30%` symbol recall)<br/>**TS**: **`55%` hit rate** (`28%` symbol recall) | Lower than Python. C# is still a v0 static parser (no dependency-injection wiring), and runtime tracing is Python-only. |
+| **24-turn session** (`5,468` nodes, `assets/savings.png`) | **`168k` tokens** (raw size of touched files) | **`3k` tokens sent (`165k` saved, `-98%`)** | Change maps, AST skeletons, and session dedup across 24 prompts. |
 
-### Test It Yourself on Any Real Git Commit (`evariste bench`)
+### Try it on a real commit (`evariste bench`)
 
-You can benchmark Turn-0 `recall` against any real commit in your own repository. `evariste bench` checks out the commit's parent tree (`<sha>~1`), runs `recall` using the commit subject as the prompt, and compares the Change Map against the commit's actual diff hunks:
+`evariste bench` checks out the parent tree (`<sha>~1`), runs `recall` with the commit subject as the prompt, and compares the change map to the commit's actual diff:
 
 ```bash
-# Benchmark a specific commit SHA (evaluates on parent tree <sha>~1)
 evariste bench <commit-sha> --root /path/to/repo
-
-# Or replay and average across your last 10 non-merge code commits
 evariste bench --last 10 --root /path/to/repo
 ```
 
@@ -67,122 +64,125 @@ $ evariste bench 9913330632 --sub src
 
 ---
 
-## Why Évariste Exists
+## Why it exists
 
-When you ask an AI coding agent to build a feature or fix a bug, it usually starts **blind**. It spends 15 to 30 turns running text searches (`grep`), listing folders, and reading entire files just to figure out how your app is wired together. That burns tens of thousands of tokens, slows down every answer, and still misses connections when a frontend repository calls a backend repository over HTTP.
+**Évariste** is a local structural code-graph engine, an MCP server, and a visual workbench (`evariste-ui`) for coding agents. It is an intelligence layer in front of the agent: fewer throwaway files, less of a mess, and closer to production practice than an agent working with no map.
 
-**Évariste replaces blind searching with a live map of your code.** It scans your local repositories in milliseconds—at **$0 token cost**—and connects every UI screen, API client call, backend route, service function, and database table into a single graph on your machine.
+The graph is both a constraint and a map. The agent can check its own work more precisely than by running a test and hoping. My hypothesis is that a good piece of software has a clean graph, and that this shape can be checked from the abstract syntax tree plus a diffusion graph built from runtime traces.
+
+I built it for myself. I am mostly a backend developer, with a decent feel for the frontend. My agents could not write production code without leaving a pile of junk, and most of that junk showed up immediately in HTTP calls and the AST. I was also tired of Gemini and Claude spending money re-reading files and searching at random through code they had just written, so I put a knowledge graph on top of the AST.
+
+Without that map, agents lean on `grep`, `glob`, and whole-file reads. That burns tens of thousands of tokens, misses callers across repositories, and breaks the contract between a backend route and the frontend that calls it. Évariste scans the repos locally, at **$0 token cost**, and connects screens, client calls, routes, services, and tables into one graph on your machine. The better the prompt, the better that search, and the cheaper the turn.
 
 ---
 
-## MCP Tools & Typical Workflow
+## MCP tools and a typical request
 
-Évariste exposes **11 lightweight Model Context Protocol (MCP) tools** to your coding agent. Instead of reading whole files, the agent orders only the exact slice of context each step requires.
+Eleven small MCP tools. The agent asks for a slice of the graph instead of reading whole files.
 
-### The 11 MCP Tools at a Glance
+### The 11 tools
 
-| Tool | Plain-English Role | What It Gives the Agent |
+| Tool | Role | What the agent gets |
 |---|---|---|
-| **`recall`** | **Start here (Turn 0)** | The complete **Change Map** for the user's request: exact file & line ranges, complexity score, cross-repo API contracts, blast radius (`can break:`), saved memory notes, and short code snippets. |
-| **`excerpt`** | **Read a symbol's code** | Only the exact lines of 1–12 functions or classes from the map (or a compact signature skeleton for large files), with automatic session deduplication so the same code is never sent twice. |
-| **`contracts`** | **Check API shapes** | Every route path, request body, and response field for a router—so frontend TypeScript types and backend schemas stay in sync. |
-| **`inspect`** | **See who calls what** | A symbol's direct callers, callees, frontend `http_callers`, and the unit tests that cover it. |
-| **`trace`** | **Prepare for a rename** | Every call site across the workspace with exact line numbers before changing a function's parameters. |
-| **`anticipate`** | **Place new code** | The best file and neighboring functions when adding a brand-new route, class, or helper. |
-| **`seek`** | **Spot-search a symbol** | Top 8 matching symbols across the graph if the agent needs to look up an extra helper. |
-| **`react_hooks`** | **Validate React edits** | Checks `useEffect`, `useMemo`, and `useCallback` dependency rules after editing `.tsx` / `.jsx` files. |
-| **`rescan`** | **Refresh the map** | Re-indexes edited files in milliseconds so verification checks run against the latest code. |
-| **`annotate`** | **Save team memory** | Pins a persistent one-line note onto a function or route that future Change Maps will display automatically. |
-| **`flag`** | **Report a blind spot** | Logs a note if a dynamic call or route couldn't be linked statically. |
+| **`recall`** | **Start here (turn 0)** | The change map: files and line ranges, a complexity score, cross-repo contracts, blast radius (`can break:`), saved notes, and short snippets. |
+| **`excerpt`** | **Read one symbol** | The exact lines of 1–12 functions or classes, or a signature skeleton for a large one. The same code is never sent twice in a session. |
+| **`contracts`** | **Check API shapes** | Paths, request bodies, and response fields for a router, so the frontend types and the backend schema stay aligned. |
+| **`inspect`** | **See who calls what** | Callers, callees, frontend `http_callers`, and the tests that reach it. |
+| **`trace`** | **Before a rename** | Every call site, with line numbers, before a signature changes. |
+| **`anticipate`** | **Where new code goes** | The file and the neighbours for a new route, class, or helper. |
+| **`seek`** | **Look up one more symbol** | The top 8 matches if the map missed a helper. |
+| **`react_hooks`** | **After a React edit** | `useEffect`, `useMemo`, and `useCallback` dependency checks on `.tsx` / `.jsx`. |
+| **`rescan`** | **Refresh the map** | Re-indexes edited files in milliseconds. |
+| **`annotate`** | **Leave a note** | A one-line note on a function or route. Later change maps show it. |
+| **`flag`** | **Report a blind spot** | A note when a dynamic call or route could not be linked. |
 
-### Typical Agent Workflow on a Single Request
+### On one request
 
 ```mermaid
 flowchart LR
-    A["1. Understand<br/>recall"] --> B["2. Zoom In<br/>excerpt · inspect · trace"]
-    B --> C["3. Edit Code<br/>in target line ranges"]
-    C --> D["4. Verify & Remember<br/>rescan · contracts · react_hooks · annotate"]
+    A["1. Understand<br/>recall"] --> B["2. Zoom in<br/>excerpt · inspect · trace"]
+    B --> C["3. Edit<br/>the mapped lines"]
+    C --> D["4. Check and remember<br/>rescan · contracts · react_hooks · annotate"]
 ```
 
-1. **Map the task via Probability Diffusion & Runtime Tracing (`recall`)**
-   Before opening a file, **`recall`** finds the symbols matching your prompt and **diffuses relevance probability (`p`)** across function calls, database reads/writes, and cross-repo HTTP links (6 steps of Personalized PageRank). This surfaces connected schemas, middleware, and UI callers even when they share **zero words** with your prompt.
-   - **Runtime execution boost**: When you run tests or your app with `evariste run -- pytest`, Évariste uses Python's low-overhead `sys.monitoring` (zero code changes) to record which functions actually called each other at runtime, what dictionary keys they passed, and where exceptions occurred—blending real execution paths into the diffusion graph.
-   - **Confidence & complexity gate**: `recall` scores how well the map covers the task (`p=0.71`) and classifies difficulty (`small`, `medium`, `hard`) so simple edits can use fast models while complex cross-repo changes use frontier models.
+1. **Map the task (`recall`)**
+   `recall` finds the symbols that match the prompt, then spreads relevance (`p`) along calls, database reads and writes, and cross-repo HTTP links. Connected schemas, middleware, and screens show up even when they share no words with the prompt. A clearer prompt lands on a tighter map.
+   - **Runtime traces.** `evariste run -- pytest` records real Python calls with `sys.monitoring` (no edits to your code): who called whom, which dict keys were passed, and where an exception unwound. Those paths mix into the same diffusion.
+   - **How sure, and how big.** The map comes with a coverage probability (`p=0.71`) and a size (`small`, `medium`, `hard`), so a small edit can stay on a fast model.
 
-2. **Zoom in with Built-In Tool Compression (`excerpt`, `contracts`, `inspect`, `trace`)**
-   Instead of reading 600-line files, Évariste compresses tool outputs in four ways:
-   - **Budget-capped Change Map**: `recall` fits its output inside ~2,000 tokens—including full code only for short functions ($\le 15$ lines), **AST Skeletons** for larger functions, and 1-line `file:line` pointers for the rest.
-   - **AST Skeletons (`excerpt(skeleton=true)`)**: Strips long implementation bodies into `# … (N lines)` while keeping signatures, types, docstrings, `return` statements, and outgoing calls.
-   - **Session Deduplication**: Every snippet sent in a session is SHA-1 hashed. If the agent requests `excerpt` on unchanged code it already saw in `recall`, Évariste returns a 1-line reminder instead of sending the code a second time.
-   - **Compact Contract Tables (`contracts`, `inspect`)**: Groups shared router prefixes and summarizes routes, request bodies, response fields, and callers into a short table instead of raw OpenAPI JSON.
+2. **Read less (`excerpt`, `contracts`, `inspect`, `trace`)**
+   Tool output stays small on purpose:
+   - **A capped change map.** About 2,000 tokens. Full source only for short functions (15 lines or fewer), an AST skeleton for larger ones, and a `file:line` pointer after that.
+   - **Skeletons.** `excerpt(skeleton=true)` keeps the signature, types, docstring, returns, and calls, and collapses the body to `# … (N lines)`.
+   - **No repeat reads.** Each snippet is hashed. Asking again for code already shown returns one line, not the code.
+   - **Short contract tables.** `contracts` and `inspect` group routes, bodies, fields, and callers instead of dumping OpenAPI JSON.
 
-3. **Edit code in the target line ranges**
-   The agent edits the exact lines identified on the map, calling **`trace`** first if it needs to see every call site before changing a function's parameters.
+3. **Edit the mapped lines**
+   The agent edits those ranges. `trace` first if a signature is about to change.
 
-4. **Verify the front-to-back link and save memory (`rescan`, `contracts`, `react_hooks`, `annotate`)**
-   After editing, **`rescan`** refreshes modified files in milliseconds, **`contracts`** and **`inspect`** confirm frontend `fetch` calls still match backend routes, **`react_hooks`** validates edited React components, and **`annotate`** saves a one-line verified note on the symbol (`.evariste/memory.json`) that boosts it on future tasks.
+4. **Check the link, then remember (`rescan`, `contracts`, `react_hooks`, `annotate`)**
+   `rescan` refreshes the edited files. `contracts` and `inspect` check that the frontend fetch still matches the route. `react_hooks` checks the component. `annotate` stores a one-line note in `.evariste/memory.json` so the next task starts warmer.
 
 ---
 
-## Visual Workbench (`evariste-ui`)
+## The workbench (`evariste-ui`)
 
-Running `evariste up` launches a pre-bundled local web workbench at **[http://localhost:8080/app](http://localhost:8080/app)** (source repo: **[evariste-graph/evariste-ui](https://github.com/evariste-graph/evariste-ui)**) that opens straight into your local project—no login or cloud setup required:
+`evariste up` opens a local workbench at **[http://localhost:8080/app](http://localhost:8080/app)** (source: **[evariste-graph/evariste-ui](https://github.com/evariste-graph/evariste-ui)**). No account.
 
 <div align="center">
-<img src="assets/workbench.png" alt="Évariste Local Single-Project Workbench — Architecture Map" width="100%" />
+<img src="assets/workbench.png" alt="Évariste workbench, architecture map" width="100%" />
 <br /><br />
-<img src="assets/savings.png" alt="Évariste Overview — Token Savings & Knowledge Graph Stats" width="100%" />
+<img src="assets/savings.png" alt="Évariste overview, token savings" width="100%" />
 </div>
 
-- **Layered Architecture Map**: Visualizes your entire application from `UI` → `Client Fetch` → `API Routes` → `Services & ORM` → `Database`, highlighting cross-repository HTTP links in real time.
-- **Findings & React Hooks Inspector**: Surfaces broken API links, uncalled routes, and React Hook dependency issues.
-- **Multi-Repo Git Workbench**: Switch branches, inspect uncommitted diffs, and commit across frontend and backend repositories simultaneously while checking if branch switches break any API contracts.
-- **Test Database & Environment Console**: Generates a local test database from your ORM models and manages local environment variables for live previews.
-- **Token Savings Ledger & ChatPane (`Cmd+K`)**: Tracks how many context tokens the graph spared on every turn and includes a built-in coding assistant supporting your own API keys (OpenRouter, Anthropic, OpenAI, Gemini).
+- **Architecture map.** `UI` → client fetch → routes → services and ORM → database, including HTTP links across repos.
+- **Findings.** Broken API links, unused routes, React hook issues.
+- **Git across repos.** Branches, diffs, and commits on the frontend and backend together, with a contract check when the branch changes.
+- **Test database and env.** A local database from your ORM models, and local environment variables for previews.
+- **Savings and chat (`Cmd+K`).** Tokens spared on each turn, plus a chat that uses your own key (OpenRouter, Anthropic, OpenAI, Gemini).
 
 ---
 
-## Quick Install
+## Install
 
-### Option 1: One-Line Prompt for Your Coding Agent
+### Option 1
 
 Paste this into **Cursor**, **Claude Code**, **Codex**, **Windsurf**, or **Gemini CLI**:
 
 > Install Évariste (`pip install git+https://github.com/evariste-graph/evariste.git && evariste start .`) and use `evariste recall` to map this workspace before editing.
 
-### Option 2: Terminal Install
+### Option 2
 
 ```bash
-# Install the CLI, MCP server, and bundled Workbench UI
 pip install git+https://github.com/evariste-graph/evariste.git
 
-# Inside your repo (or a parent folder containing your frontend + backend repos):
+# In your repo, or a parent folder that holds the frontend and the backend:
 evariste up
 ```
 
-- **Agent-only mode (no browser UI)**: Run `evariste start .` to wire `.cursor/mcp.json`, `.cursor/hooks.json`, `CLAUDE.md`, and `AGENTS.md` without starting the local web server.
-- **Link separate folders**: Run `evariste add ../my-frontend` to combine multiple repositories into one unified cross-repo graph.
-- **Record runtime paths (Python)**: Run `evariste run -- pytest` to feed real execution traces into `recall`.
+- **Agent only, no browser.** `evariste start .` writes `.cursor/mcp.json`, `.cursor/hooks.json`, `CLAUDE.md`, and `AGENTS.md`.
+- **Repos in different folders.** `evariste add ../my-frontend` pulls another repo into the same graph.
+- **Runtime traces (Python).** `evariste run -- pytest` feeds real call paths into `recall`.
 
 ---
 
-## Languages Supported & Current Limitations
+## Languages, and where it is still thin
 
-Évariste scans **6 languages** into a shared cross-repo graph. Depth of analysis currently differs between **Tier 1 (Python, TypeScript/JS)** and **Tier 2 static Tree-Sitter parsers (C#, Java, Dart)**:
+Six languages, one graph. The goal is to go a bit past a stock tree-sitter, so the map is useful on real code and real patterns. Today the strongest pair is a **Python backend and a React frontend**. That is where it saves the most tokens and where the code comes out best. The other languages parse, but they do not yet have the same depth.
 
-| Language | What Works Today | Current Limitations |
+| Language | What works | Still missing |
 |---|---|---|
-| **Python** | FastAPI, Flask, Django routes; FastAPI `Depends` DI chains; Pydantic schemas; SQLAlchemy & Django ORM `reads`/`writes`; `pytest` reachability; **PEP 669 (`sys.monitoring`) runtime tracing**. | Dynamic `importlib` imports and raw SQL strings outside ORM models are only linked when exercised under `evariste run`. |
-| **TypeScript & JavaScript** | React components & custom hooks (`renders`, `uses_hook`), `react_hooks` static validator, Express / NestJS / Fastify routes, `fetch` / `axios` / client wrapper cross-repo HTTP links. | **No Node.js runtime tracer yet** (`evariste run` is Python-only today); dynamically computed URL strings without templates may require `flag`. |
-| **C# (.NET)** | Namespaces, classes/interfaces/structs/records, methods, constructor calls (`new Foo()`), and ASP.NET Core Controller attributes (`[Route]`, `[HttpGet]`, `[HttpPost]`, etc.). | **v0 static parser**: Minimal API lambdas (`app.MapGet`), DI container bindings (`AddScoped<IFoo, Foo>()`), generic type resolution, and CLR runtime tracing are not wired yet. |
-| **Java** | Packages, classes/interfaces/enums/records, methods, constructor calls, and Spring Boot `@RestController` / `@RequestMapping` (`@GetMapping`, `@PostMapping`, etc.) endpoints. | **v0 static parser**: Spring `@Autowired` DI resolution, generic type call resolution, JAX-RS / Quarkus / Micronaut routes, and JVM runtime tracing are not wired yet. |
-| **Dart / Flutter** | Classes/mixins/enums, `StatelessWidget` / `StatefulWidget` / `Bloc` widget trees, `GoRoute` / `Navigator` screen navigation edges, and `Dio` / `http` mobile-to-backend links. | Generated `.g.dart` / `.freezed.dart` files must be present on disk to be indexed; no Dart VM runtime tracer yet. |
+| **Python** | FastAPI, Flask, Django routes; FastAPI `Depends`; Pydantic; SQLAlchemy and Django ORM reads and writes; pytest reachability; **`sys.monitoring` runtime traces**. | `importlib` and raw SQL outside the ORM are linked only if a run under `evariste run` actually hits them. |
+| **TypeScript and JavaScript** | React components and hooks, the `react_hooks` check, Express / NestJS / Fastify, and `fetch` / `axios` links back to routes. | No Node tracer yet (`evariste run` is Python-only). A URL built without a template may need `flag`. |
+| **C# (.NET)** | Namespaces, classes, methods, `new Foo()`, ASP.NET controller attributes (`[Route]`, `[HttpGet]`, `[HttpPost]`). | v0 parser. Minimal APIs (`app.MapGet`), `AddScoped<IFoo, Foo>()`, generics, and a CLR tracer are not in yet. |
+| **Java** | Packages, classes, methods, constructors, Spring `@RestController` / `@GetMapping` / `@PostMapping`. | v0 parser. `@Autowired`, generics, JAX-RS / Quarkus / Micronaut, and a JVM tracer are not in yet. |
+| **Dart and Flutter** | Classes, widgets, `GoRoute` / `Navigator`, `Dio` and `http` calls back to a backend. | Generated `.g.dart` / `.freezed.dart` files count only if they are on disk. No Dart VM tracer. |
 
 ---
 
 ## License
 
-Évariste is source-available under the **[Functional Source License, Version 1.1, Apache 2.0 Future License (`FSL-1.1-ALv2`)](./LICENSE)** ([fsl.software](https://fsl.software)).
+Source-available under the **[Functional Source License, Version 1.1, Apache 2.0 Future License (`FSL-1.1-ALv2`)](./LICENSE)** ([fsl.software](https://fsl.software)).
 
-- **Free for internal & personal use**: Use, modify, and self-host Évariste for personal projects, internal company engineering, education, and non-competing research. Every release automatically converts to **Apache 2.0** two years after publication.
-- **Non-competing condition**: Offering a commercial product or hosted service that substitutes for Évariste is not permitted under `FSL-1.1-ALv2`. For hosted team workspaces visit **[evariste.co](https://evariste.co)** or contact **[licensing@evariste.co](mailto:licensing@evariste.co)**.
+- **Internal and personal use.** Use, modify, and self-host it for personal projects, company engineering, teaching, and research that does not compete with it. Each release becomes **Apache 2.0** two years after publication.
+- **No competing product.** A commercial product or hosted service that substitutes for Évariste is not allowed under `FSL-1.1-ALv2`. Hosted team workspaces are at **[evariste.co](https://evariste.co)**. Licensing: **[licensing@evariste.co](mailto:licensing@evariste.co)**.
