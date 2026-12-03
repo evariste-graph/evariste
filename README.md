@@ -33,14 +33,7 @@ Give your coding agent a complete map of your codebase **before** it opens a sin
 
 ## Real numbers and the benchmark disclaimer
 
-> **On the numbers.** Day to day, on large turns, Évariste saves about **30 to 40%** of tokens, and the code comes out cleaner. The table below is a harder comparison: the compressed change map against opening every touched file in full. That gap is biggest on multi-file and cross-repo tasks, where an agent would otherwise `grep` and read 5–15 files. On a small edit where you already name the file, the saving is smaller (`~50–75%` against a full-file read). Accuracy also depends on the language (see [languages](#languages-and-where-it-is-still-thin)). These runs are on real repositories, not toy fixtures.
-
-| Benchmark | Without Évariste | With Évariste (`recall`) | Notes |
-|---|---|---|---|
-| **Cross-repo task** (`claude-sonnet-4-5`, `1,807` nodes) | **`9,071` input tokens** · `27.7 s` · `0/7` symbols found (hit step limit) | **`700` input tokens (`-92%`)** · **`5.4 s` (`5.1×` faster)** · `4/7` symbols on turn 0 (F1 `0.67`) | A 7-symbol change across a Python route and its React caller. |
-| **Commit replay: Python** (`40` real commits) | **`~20k–80k` raw file tokens** to read the modified files | **`90%` commit hit rate** (`56%` symbol recall, `68%` area touch) in **`~2.2k` tokens** | Parent tree (`<sha>~1`), prompt is only the commit subject. |
-| **Commit replay: C# and TypeScript** (`47` C# + `44` TS commits) | **`~15k–60k` raw file tokens** | **C#**: **`60%` hit rate** (`30%` symbol recall)<br/>**TS**: **`55%` hit rate** (`28%` symbol recall) | Lower than Python. C# is still a v0 static parser (no dependency-injection wiring), and runtime tracing is Python-only. |
-| **24-turn session** (`5,468` nodes, `assets/savings.png`) | **`168k` tokens** (raw size of touched files) | **`3k` tokens sent (`165k` saved, `-98%`)** | Change maps, AST skeletons, and session dedup across 24 prompts. |
+> **On the numbers.** Day to day, on large turns, Évariste saves about **30 to 40%** of tokens, and the code comes out cleaner. As of now, those results hold mostly for Python and React front-end. The table below is a harder comparison: the compressed change map against opening every touched file in full. That gap is biggest on multi-file and cross-repo tasks, where an agent would otherwise `grep` and read 5–15 files. On a small edit where you already name the file, the saving is smaller (`~50–75%` against a full-file read). Accuracy also depends on the language (see [languages](#languages-and-where-it-is-still-thin)). 
 
 ### Try it on a real commit (`evariste bench`)
 
@@ -68,7 +61,7 @@ $ evariste bench 9913330632 --sub src
 
 **Évariste** is a local structural code-graph engine, an MCP server, and a visual workbench (`evariste-ui`) for coding agents. It is an intelligence layer in front of the agent: fewer throwaway files, less of a mess, and closer to production practice than an agent working with no map.
 
-The graph is both a constraint and a map. The agent can check its own work more precisely than by running a test and hoping. My hypothesis is that a good piece of software has a clean graph, and that this shape can be checked from the abstract syntax tree plus a diffusion graph built from runtime traces.
+The graph is both a guide and a map. The agent can check its own work more precisely than by running a test and hoping. My hypothesis is that a good piece of software has a clean graph, and that this shape can be checked from the abstract syntax tree plus a diffusion graph built from runtime traces.
 
 I built it for myself. I am mostly a backend developer, with a decent feel for the frontend. My agents could not write production code without leaving a pile of junk, and most of that junk showed up immediately in HTTP calls and the AST. I was also tired of Gemini and Claude spending money re-reading files and searching at random through code they had just written, so I put a knowledge graph on top of the AST.
 
