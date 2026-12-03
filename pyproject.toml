@@ -1,0 +1,83 @@
+[build-system]
+requires = ["hatchling>=1.24"]
+build-backend = "hatchling.build"
+
+[project]
+name = "evariste"
+version = "0.5.0"
+description = "Évariste — structural code-graph engine, MCP server, and local single-project workspace UI for Python, TypeScript, JavaScript, Java, C#, and Dart."
+readme = "README.md"
+license = { text = "FSL-1.1-ALv2" }
+requires-python = ">=3.10"
+authors = [{ name = "Évariste Contributors", email = "hello@evariste.co" }]
+keywords = ["mcp", "coding-agent", "call-graph", "code-graph", "static-analysis"]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: Developers",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3 :: Only",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+]
+dependencies = [
+    "fastapi>=0.110",
+    "uvicorn[standard]>=0.27",
+    "websockets>=13.0",
+    "httpx>=0.27",
+    "cryptography>=42.0",
+    "pydantic>=2.6",
+    "tree-sitter>=0.23",
+    "tree-sitter-javascript>=0.23",
+    "tree-sitter-typescript>=0.23",
+    "tree-sitter-java>=0.23",
+    "tree-sitter-c-sharp>=0.23",
+    "tree-sitter-dart>=0.1",
+    "alembic>=1.13",
+    "sqlalchemy>=2.0",
+    "pydantic-settings>=2.2",
+    "tomli>=2.0; python_version < '3.11'",
+]
+
+[project.optional-dependencies]
+agent = [
+    "websockets>=13.0",
+    "httpx>=0.27",
+    "watchfiles>=0.21",
+]
+postgres = [
+    "psycopg[binary]>=3.1,<4",
+]
+databases = [
+    "psycopg[binary]>=3.1,<4",
+    "pymssql>=2.3",
+    "pymysql>=1.1",
+]
+dev = [
+    "pytest>=8",
+    "pytest-asyncio>=0.23",
+    "ruff>=0.5",
+]
+
+[project.scripts]
+evariste-server = "evariste.cli.main:server_main"
+evariste        = "evariste.cli.main:tool_main"
+evariste-mcp    = "evariste.cli.main:mcp_main"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/evariste"]
+
+[tool.hatch.build.targets.sdist]
+include = [
+    "src/evariste",
+    "tests",
+    "README.md",
+    "pyproject.toml",
+]
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+pythonpath = [".", "src"]
+testpaths = ["tests"]

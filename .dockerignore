@@ -1,0 +1,53 @@
+# Build context lives at the repo root.
+# Patterns are expressed relative to the repo root.
+
+# Local development artifacts.
+.venv/
+venv/
+**/__pycache__/
+**/*.pyc
+**/*.pyo
+**/*.pyd
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.coverage
+htmlcov/
+
+# IDE / editor noise.
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# Git / OS detritus.
+.git/
+.gitignore
+.github/
+.DS_Store
+
+# Tests + smoke tooling — useful in CI but not in the prod runtime
+# image.  Keeping them out shaves ~5 MB and avoids the possibility of
+# a smoke script being executed by accident on prod.  ``docs/`` and
+# ``examples/`` were removed from the repo (Oct 2026); no entries
+# needed here any more.
+tests/
+tools/
+
+# Existing local SQLite databases — would otherwise leak a developer's
+# tenants.db into a published image, which is exactly the kind of
+# silent secret-leak we want to make impossible.
+*.db
+*.db-journal
+*.db-wal
+*.db-shm
+
+# Build outputs from local hatchling runs.
+dist/
+build/
+*.egg-info/
+
+# Local secrets (live payment, OpenRouter, auth keys). The image never copies
+# them, and this keeps them out of the context sent to the remote builder.
+.env
+.env.*
