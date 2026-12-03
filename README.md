@@ -10,7 +10,7 @@ Give your coding agent a complete map of your codebase **before** it opens a sin
 
 [Real numbers](#real-numbers-and-the-benchmark-disclaimer) · [Why it exists](#why-it-exists) · [MCP tools and workflow](#mcp-tools-and-a-typical-request) · [Workbench](#the-workbench-evariste-ui) · [Install](#install) · [Languages](#languages-and-where-it-is-still-thin) · [License](#license)
 
-[![License: FSL-1.1-ALv2](https://img.shields.io/badge/License-FSL--1.1--ALv2-d4a72c?style=flat-square)](./LICENSE)
+[![License: Apache-2.0](https://img.shields.io/badge/License-Apache--2.0-d4a72c?style=flat-square)](./LICENSE)
 [![Package: evariste](https://img.shields.io/badge/pip-evariste-2563eb?style=flat-square)](https://github.com/evariste-graph/evariste)
 [![UI: evariste-ui](https://img.shields.io/badge/Workbench-evariste--ui-0ea5e9?style=flat-square)](https://github.com/evariste-graph/evariste-ui)
 [![MCP Tools: 11](https://img.shields.io/badge/MCP_Tools-11-10b981?style=flat-square)](#mcp-tools-and-a-typical-request)
@@ -175,7 +175,7 @@ Six languages, one graph. The goal is to go a bit past a stock tree-sitter, so t
 
 ## License
 
-Source-available under the **[Functional Source License, Version 1.1, Apache 2.0 Future License (`FSL-1.1-ALv2`)](./LICENSE)** ([fsl.software](https://fsl.software)).
+Licensed under the **[Apache License, Version 2.0](./LICENSE)**. See [`NOTICE`](./NOTICE) for attribution details.
 
-- **Internal and personal use.** Use, modify, and self-host it for personal projects, company engineering, teaching, and research that does not compete with it. Each release becomes **Apache 2.0** two years after publication.
-- **No competing product.** A commercial product or hosted service that substitutes for Évariste is not allowed under `FSL-1.1-ALv2`. Hosted team workspaces are at **[evariste.co](https://evariste.co)**. Licensing: **[licensing@evariste.co](mailto:n@evariste.co)**.
+- **Any use.** Use, modify, redistribute, and self-host it, including in company products and internal tools. Apache-2.0 includes an explicit patent grant.
+- **Hosted service.** Anyone may run it as a hosted service. Évariste's own hosted team workspaces are at **[evariste.co](https://evariste.co)**. Questions: **[licensing@evariste.co](mailto:licensing@evariste.co)**.

@@ -1,2 +1,7 @@
-Required Notice: Copyright (c) 2026 Évariste (https://evariste.co) and contributors. Licensed under the Functional Source License, Version 1.1, Apache 2.0 Future License (FSL-1.1-ALv2). Competing commercial use — including offering a commercial product or service that substitutes for Évariste or offers substantially similar functionality — is strictly prohibited.
-Required Notice: Removing or altering `Required Notice:` lines, the `X-Powered-By: Evariste` / `X-Request-Rev` HTTP headers, MCP `serverInfo` metadata, or trace revision watermarks (`rev=…`) violates the Redistribution and Notice conditions of FSL-1.1-ALv2.
+Évariste
+
+Copyright 2026 Évariste (https://evariste.co) and contributors.
+
+This product includes software developed by Évariste (https://evariste.co).
+
+Licensed under the Apache License, Version 2.0. See the LICENSE file.

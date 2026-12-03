@@ -7,7 +7,7 @@ name = "evariste"
 version = "0.5.0"
 description = "Évariste — structural code-graph engine, MCP server, and local single-project workspace UI for Python, TypeScript, JavaScript, Java, C#, and Dart."
 readme = "README.md"
-license = { text = "FSL-1.1-ALv2" }
+license = { text = "Apache-2.0" }
 requires-python = ">=3.10"
 authors = [{ name = "Évariste Contributors", email = "hello@evariste.co" }]
 keywords = ["mcp", "coding-agent", "call-graph", "code-graph", "static-analysis"]
