@@ -1,15 +1,4 @@
-"""Tie a local checkout to a dashboard project.
-
-``evariste link <project>`` writes ``.evariste/link.json`` in the repo.
-From then on the MCP shim's scanner, after each upload, asks the
-gateway to merge that snapshot into the project's graph
-(``POST /v1/projects/{id}/sync``), and its WebSocket carries the
-project id so the gateway lights the PM's map while the agent reads.
-
-The repo tag is the ``owner/name`` the dashboard attached, matched
-against ``git remote get-url origin``; the merge replaces only that
-repo's nodes, so a laptop holding one repo never wipes the others.
-"""
+"""Tie a local checkout to a dashboard project."""
 from __future__ import annotations
 
 import json

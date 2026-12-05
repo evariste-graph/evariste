@@ -1,9 +1,4 @@
-"""The working protocol every Évariste-connected agent follows.
-
-Sent as MCP ``initialize.instructions`` (Cursor, Claude Code, Codex…) and
-prepended to the hosted agent's system prompt. It is guidance; nothing
-blocks an edit that skipped a step.
-"""
+"""The working protocol every Évariste-connected agent follows."""
 from __future__ import annotations
 
 FLAG_KINDS = (
@@ -11,9 +6,7 @@ FLAG_KINDS = (
     "tool_gap", "wrong_answer", "other",
 )
 
-# The menu: what each tool serves, when to order it, and how big the
-# answer is, so an agent can compare before it calls. ``tools/list``
-# shows these tools with these lines; every other tool stays callable.
+# The menu: what each tool serves, when to order it, and how big the answer is, so an agent can compare.
 MENU = (
     ("recall", "Start here, once per request.",
      "The change map: every place the request touches across repos (route, service, model, "

@@ -1,9 +1,4 @@
-"""Dynamic runtime hypergraph and Bayesian static-to-runtime diffusion operator.
-
-Captures how execution, structural data keys, and exceptions diffuse across
-graph nodes at runtime (zero-SDK via ``sys.monitoring`` or ``EventStore``),
-and propagates query seed impulses across the resulting transition operator.
-"""
+"""Dynamic runtime hypergraph and Bayesian static-to-runtime diffusion operator."""
 from __future__ import annotations
 
 import math
@@ -251,12 +246,7 @@ def diffuse(
     steps: int = 6,
     prior_kappa: float = 2.0,
 ) -> Dict[str, float]:
-    """Propagate ``seeds`` across the Bayesian static-to-runtime operator.
-
-    Uses a cached static prior and computes blended transition rows lazily
-    only for nodes visited on the local diffusion frontier (``mass >= 1e-6``).
-    Returns stationary diffusion mass per node id (summing to ~1.0).
-    """
+    """Propagate ``seeds`` across the Bayesian static-to-runtime operator."""
     valid_seeds = {nid: float(w) for nid, w in seeds.items() if nid in graph.nodes and w > 0}
     if not valid_seeds:
         return {}
@@ -334,11 +324,7 @@ def diffuse(
 
 
 class MonitoringTracer:
-    """Zero-SDK in-memory runtime hypergraph tracer using PEP 669 ``sys.monitoring``.
-
-    Maps ``(realpath(file), firstlineno) -> node_id`` directly from a ``Graph``
-    without modifying or importing anything in user source files.
-    """
+    """Zero-SDK in-memory runtime hypergraph tracer using PEP 669 ``sys.monitoring``."""
 
     def __init__(self, graph: Graph) -> None:
         self.hypergraph = RuntimeHypergraph()

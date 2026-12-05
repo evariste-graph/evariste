@@ -1,13 +1,4 @@
-"""Probabilistic localization gate P(M_hat = M* | q, G_KG, G_CG, D_rt) and small-LLM router.
-
-Computes a zero-token mathematical confidence score in <3 ms by checking:
-1. Seed agreement between the Knowledge Graph (annotations/episodes) and Code Graph.
-2. Runtime/Bayesian diffusion mass conservation inside the selected subgraph.
-3. Topological closure against the predicted Change Motif.
-
-Optionally invokes an OpenAI-compatible small coder model (default ``qwen2.5-coder:3b``
-via ``EVARISTE_SMALL_LLM_URL``) for grey-zone disambiguation and mechanical micro-edits.
-"""
+"""Probabilistic localization gate P(M_hat = M* | q, G_KG, G_CG, D_rt) and small-LLM router."""
 from __future__ import annotations
 
 import json

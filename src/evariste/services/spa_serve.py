@@ -1,8 +1,4 @@
-"""Serve a built web app on localhost: ``python -m evariste.services.spa_serve DIR PORT``.
-
-A path with no file behind it gets ``index.html``, so the app's own router
-(expo-router, Flutter's) handles ``/login`` and the other screens.
-"""
+"""Serve a built web app on localhost: ``python -m evariste.services.spa_serve DIR PORT``."""
 
 from __future__ import annotations
 

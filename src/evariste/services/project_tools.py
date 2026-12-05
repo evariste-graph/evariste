@@ -1,9 +1,4 @@
-"""The chat's project tools, the same for every model: databases, secrets, shell.
-
-Native turns get :data:`PROJECT_TOOL_SPECS` beside the file tools; Cursor
-turns get the same functions as SDK custom tools (:func:`cursor_custom_tools`),
-so no feature depends on which model answers.
-"""
+"""The chat's project tools, the same for every model: databases, secrets, shell."""
 from __future__ import annotations
 
 import json

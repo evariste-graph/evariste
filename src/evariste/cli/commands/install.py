@@ -194,13 +194,7 @@ def cmd_up(args: argparse.Namespace) -> int:
 
 
 def cmd_install(args: argparse.Namespace) -> int:
-    """Symlink ``.venv/bin/evariste-mcp`` into ``--target``.
-
-    This is the only thing standing between today's "paste a path"
-    UX and tomorrow's daemon UX. We do *symlink* (not copy) so a
-    ``pip install --upgrade`` in the source venv is immediately
-    visible system-wide without re-running install.
-    """
+    """Symlink ``.venv/bin/evariste-mcp`` into ``--target``."""
     target_dir = Path(args.target).expanduser()
     src = Path(sys.executable).parent / "evariste-mcp"
     if not src.exists():
@@ -239,9 +233,7 @@ def cmd_install(args: argparse.Namespace) -> int:
     try:
         os.symlink(src, dest)
     except OSError as e:
-        # The classic failure mode: /usr/local/bin requires sudo on
-        # macOS for non-Homebrew users. Tell them exactly what to do
-        # rather than burying the errno.
+        # The classic failure mode: /usr/local/bin requires sudo on macOS for non-Homebrew users.
         print(
             f"evariste install: cannot symlink {src} → {dest}: {e}\n"
             f"  hint: try `sudo evariste install` or "
@@ -273,16 +265,7 @@ def cmd_uninstall(args: argparse.Namespace) -> int:
 
 
 def cmd_add_to_workspace(args: argparse.Namespace) -> int:
-    """Wire a repo up to evariste by writing ``<repo>/.cursor/mcp.json``.
-
-    Why per-workspace and not the global ``~/.cursor/mcp.json``:
-    Cursor spawns each MCP server's process with ``cwd`` equal to
-    where the config file sits. A *global* mcp.json therefore lands
-    ``cwd = $HOME``, and the shim tries to scan the user's entire
-    home directory — Cursor's MCP boot timeout fires long before
-    that finishes. A per-repo file gives ``cwd = <repo>``, which is
-    exactly the unit of work the graph caches per-tenant.
-    """
+    """Wire a repo up to evariste by writing ``<repo>/.cursor/mcp.json``."""
     repo = Path(args.path).expanduser().resolve()
     if not repo.is_dir():
         print(
@@ -464,12 +447,7 @@ def register(sub: argparse._SubParsersAction) -> None:
     p_un.add_argument("--target", default="/usr/local/bin")
     p_un.set_defaults(func=cmd_uninstall)
 
-    # ----- add-to-workspace -----
-    # The "right" install model for Cursor is per-workspace: a global
-    # ~/.cursor/mcp.json gets spawned with cwd=~ which makes the shim
-    # try to scan the user's entire home directory. Per-workspace
-    # mcp.json's land cwd=workspace-root, which is exactly what
-    # evariste-mcp needs. This subcommand drops that file in for you.
+    # add-to-workspace The "right" install model for Cursor is per-workspace: a global ~/.cursor/mcp.json gets.
     p_add = sub.add_parser(
         "add-to-workspace",
         help="Drop .cursor/mcp.json into a repo so Cursor wires evariste up there.",

@@ -1,11 +1,4 @@
-"""Encrypt small secrets (test database credentials) at rest.
-
-The key is ``EVARISTE_SECRET_KEY`` when set. Without it, a key file is
-created once next to the tenants database (``~/.evariste/server`` by
-default, mode 0600) so sealed values survive restarts on a laptop or a
-Fly volume. Losing the key only loses the sealed values: the user
-types them again.
-"""
+"""Encrypt small secrets (test database credentials) at rest."""
 from __future__ import annotations
 
 import base64

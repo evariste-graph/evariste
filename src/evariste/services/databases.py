@@ -1,18 +1,4 @@
-"""A project's named databases: what the chat, the SQL console and Live reach.
-
-Each database has a ``kind`` (production or test) and a ``policy`` that the
-server enforces, whatever the prompt says:
-
-* reads run in a transaction that is always rolled back (read-only where the
-  engine has it), on any database;
-* writes and migrations run at once on ``open`` databases, wait for a click in
-  the chat on ``approve`` ones, and are refused on ``read`` ones.
-
-Only test databases are handed to Live and to the chat's shell as variables.
-A production connection string never leaves this module unsealed: the
-agent can only use it through :func:`run_sql` / :func:`migrate`, so it cannot
-step around the approval with ``sqlcmd`` or ``dotnet ef``.
-"""
+"""A project's named databases: what the chat, the SQL console and Live reach."""
 from __future__ import annotations
 
 import ipaddress
@@ -78,8 +64,7 @@ def guess_engine(value: str) -> str:
 
 
 def parts(value: str, engine: Optional[str] = None) -> Dict[str, Any]:
-    """Host, port, database, user, password (and path for SQLite) of a
-    URL or an ADO.NET string."""
+    """Host, port, database, user, password (and path for SQLite) of a URL or an ADO.NET string."""
     value = value.strip()
     engine = engine or guess_engine(value)
     if engine == "sqlite":
@@ -112,11 +97,7 @@ def parts(value: str, engine: Optional[str] = None) -> Dict[str, Any]:
 
 def describe(row: Dict[str, Any], store: Any = None,
              tenant_id: str = "", project_id: str = "") -> Dict[str, Any]:
-    """What the panel and the model see: never a password.
-
-    When ``store`` is passed and the named-DB seal is dead, heal from Secrets
-    so chat/db_list show a real host instead of empty fields.
-    """
+    """What the panel and the model see: never a password."""
     url = url_of(row)
     if not (url or "").strip() and store is not None and tenant_id and project_id:
         try:
@@ -200,12 +181,7 @@ def _same_db_target(a: str, b: str) -> bool:
 
 def ensure_url(store: Any, tenant_id: str, project_id: str,
                row: Dict[str, Any]) -> Tuple[str, Dict[str, Any]]:
-    """Connection URL for ``row``.
-
-    Invariant: Secrets is source of truth for the same host+catalog. A dead
-    named seal is healed from Secrets. A different catalog on the same binding
-    (e.g. Live test DB vs prod Secret) is left alone.
-    """
+    """Connection URL for ``row``."""
     secret = (_url_from_secrets(store, tenant_id, project_id, row) or "").strip()
     named = (url_of(row) or "").strip()
     if secret and (not named or _same_db_target(secret, named)) and secret != named:
@@ -235,11 +211,7 @@ def resync_bound_secrets(store: Any, tenant_id: str, project_id: str,
 
 def sync_secret_mapping(store: Any, tenant_id: str, project_id: str,
                         changed: Optional[Dict[str, str]] = None) -> int:
-    """Keep Secrets connection strings ↔ named DBs as one mapping.
-
-    * Bound named DBs are rewritten when the Secret differs (Secrets wins).
-    * Connection-string Secrets with no named DB yet are imported automatically.
-    """
+    """Keep Secrets connection strings ↔ named DBs as one mapping."""
     from evariste.services.data_environment import is_db_key, parse_connection
     from evariste.services.environment import reveal_project_vars
 
@@ -292,11 +264,7 @@ def sync_secret_mapping(store: Any, tenant_id: str, project_id: str,
 def _push_url_to_secrets(store: Any, tenant_id: str, project_id: str,
                          bindings: List[Dict[str, str]], url: str, *,
                          kind: str = "production") -> None:
-    """Write the named-DB URL back into each bound Secret (same mapping).
-
-    Test DBs share the app's env var name for Live injection — they must not
-    overwrite the Secrets value that production / chat migrate use.
-    """
+    """Write the named-DB URL back into each bound Secret (same mapping)."""
     if kind != "production" or not bindings or not (url or "").strip():
         return
     from evariste.services.test_database import (
@@ -319,11 +287,7 @@ def _push_url_to_secrets(store: Any, tenant_id: str, project_id: str,
 
 def _parts_of(row: Dict[str, Any], store: Any = None,
               tenant_id: str = "", project_id: str = "") -> Dict[str, Any]:
-    """Parsed connection for ``row``, or a clear error when the seal is dead / host missing.
-
-    ``unseal`` returns ``{}`` when the Fernet key changed — that used to become
-    ``pymssql`` ``(:1433)`` (empty host). With ``store``, heal from Secrets first.
-    """
+    """Parsed connection for ``row``, or a clear error when the seal is dead / host missing."""
     if store is not None and tenant_id and project_id:
         url, _row = ensure_url(store, tenant_id, project_id, row)
         row = _row
@@ -348,12 +312,7 @@ def _parts_of(row: Dict[str, Any], store: Any = None,
 # --------------------------------------------------------------------------- saving
 
 def _guard_target(p: Dict[str, Any], tenant_id: str, project_id: str) -> None:
-    """Never this server's own database, never an address inside the host.
-
-    Fly Managed Postgres (``*.flympg.net``) is allowed: from an Évariste Fly
-    VM it resolves to 6PN on purpose — that *is* how you reach the customer's
-    Fly DB.
-    """
+    """Never this server's own database, never an address inside the host."""
     from evariste.services.repo_workspace import project_dir
     if p["engine"] == "sqlite":
         root = project_dir(tenant_id, project_id).resolve()
@@ -692,8 +651,7 @@ def _cell(v: Any) -> Any:
 
 
 def _clean_sql(sql: str) -> str:
-    """Drop a UTF-8 BOM. ``dotnet-ef migrations script`` writes one; SQL Server
-    then fails with ``Incorrect syntax near '\\xef\\xbb\\xbf'``."""
+    """Drop a UTF-8 BOM."""
     text = sql or ""
     if text.startswith("\ufeff"):
         return text.lstrip("\ufeff")
@@ -769,8 +727,7 @@ def _request(store: Any, tenant_id: str, project_id: str, db: Dict[str, Any], *,
 def run_sql(store: Any, tenant_id: str, project_id: str, ref: str, sql: str, *,
             write: bool = False, reason: str = "", requested_by: Optional[str] = None,
             person_confirmed: bool = False) -> Dict[str, Any]:
-    """A read runs anywhere (rolled back). A write follows the database's policy;
-    ``person_confirmed`` (the console, never the chat) stands for the click."""
+    """A read runs anywhere (rolled back)."""
     db = _database(store, tenant_id, project_id, ref)
     sql = (sql or "").strip()
     if not sql:
@@ -850,8 +807,7 @@ def without_production(store: Any, tenant_id: str, project_id: str,
 
 def shell_env(store: Any, tenant_id: str, project_id: str, repos: List[str],
               repo: Optional[str] = None) -> Dict[str, str]:
-    """What a chat shell runs with: the project's Live variables and its test
-    databases on a minimal environment; no server secret, no production URL."""
+    """What a chat shell runs with: the project's Live variables and its test databases on a minimal environment; no server."""
     from evariste.services.preview import child_env
     from evariste.services.test_database import preview_env
     env = dict(preview_env(store, tenant_id, project_id) or {})
@@ -948,11 +904,7 @@ def _repo_path(session: Any, repo: str) -> Path:
 
 def migrate(store: Any, tenant_id: str, project_id: str, session: Any, *, repo: str, ref: str,
             context: str = "", reason: str = "", requested_by: Optional[str] = None) -> Dict[str, Any]:
-    """Apply ``repo``'s pending migrations to database ``ref``, under its policy.
-
-    EF Core: an idempotent script is generated offline and run as SQL, so the
-    approval shows exactly the SQL that will run. Alembic, Prisma and Django
-    run their own command with the database in the variables the repo reads."""
+    """Apply ``repo``'s pending migrations to database ``ref``, under its policy."""
     db = _database(store, tenant_id, project_id, ref)
     if db["policy"] == "read":
         raise DatabaseError(f"{db['name']} is read-only for Évariste; migrations are refused.")

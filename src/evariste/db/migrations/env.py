@@ -1,9 +1,4 @@
-"""Alembic environment.
-
-``Database.upgrade()`` passes its open connection in ``config.attributes``;
-the ``alembic`` CLI (``alembic -c alembic.ini …``) uses ``sqlalchemy.url``
-or ``EVARISTE_DB_URL`` instead.
-"""
+"""Alembic environment."""
 from __future__ import annotations
 
 import os

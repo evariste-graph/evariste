@@ -1,8 +1,4 @@
-"""A project's hosted workspace: checkout heads, branches, files, revert, and push.
-
-Preview lifecycle & reverse-proxy routes live in :mod:`.preview`; environment,
-test DB, runtimes, and Fly deploy live in :mod:`.environment`.
-"""
+"""A project's hosted workspace: checkout heads, branches, files, revert, and push."""
 
 from __future__ import annotations
 
@@ -103,10 +99,7 @@ def get_workspace(
         f"/p/{preview_hash}/" if preview_hash
         else f"/user/projects/{project_id}/live/"
     )
-    # Always advertise the permanent path once a hash exists — offline
-    # hits show a "Launch app" page; while running, frontends override.
-    # Prefer the first frontend whose port is already answering (`ready`),
-    # so the UI is accessible as soon as the first frontend finishes compiling.
+    # Always advertise the permanent path once a hash exists — offline hits show a "Launch app" page; while.
     preview_url = (
         next((a.url for a in apps if a.url and a.running and a.ready), None)
         or next((a.url for a in apps if a.url), None)
@@ -153,8 +146,7 @@ def get_workspace_branches(
     auth: Tuple[Tenant, Optional[str]] = Depends(_user_dep),
     store: Store = Depends(_get_store),
 ) -> BranchList:
-    """Every repo's branches for the chat's branch picker, the remote's as
-    last fetched (fetched again with ``refresh``)."""
+    """Every repo's branches for the chat's branch picker, the remote's as last fetched (fetched again with ``refresh``)."""
     tenant, _ = auth
     if store.projects.get(tenant.id, project_id) is None:
         raise HTTPException(status_code=404, detail="project not found")
@@ -220,12 +212,7 @@ def push_workspace(
     auth: Tuple[Tenant, Optional[str]] = Depends(_user_dep),
     store: Store = Depends(_get_store),
 ) -> dict:
-    """Push the Évariste branch. Omit ``repo`` to push every checkout.
-    ``onto_default`` pushes it onto each repo's default branch instead
-    (fast-forward only), for a team allowed to push to main.
-
-    Uncommitted edits on a branch other than the default are committed
-    first, so what the checkout holds is what gets pushed."""
+    """Push the Évariste branch."""
     tenant, user_id = auth
     if store.projects.get(tenant.id, project_id) is None:
         raise HTTPException(status_code=404, detail="project not found")

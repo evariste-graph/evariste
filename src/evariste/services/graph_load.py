@@ -1,14 +1,4 @@
-"""Load a tenant graph, preferring a pinned version then the latest.
-
-MCP used to close the socket with ``snapshot_missing`` when the
-client still carried an old ``?version=``. A chat edit uploads a
-new snapshot; the open Cursor connection kept answering from the
-dead hash. This helper is the handshake and the hot-swap path:
-
-* asked version still in the store → use it
-* asked version gone (or never sent) → latest snapshot
-* no snapshots at all → ``FileNotFoundError``
-"""
+"""Load a tenant graph, preferring a pinned version then the latest."""
 from __future__ import annotations
 
 from contextlib import contextmanager
@@ -27,12 +17,7 @@ def bind_graph_memory(
     annotations: Optional[Iterable["Annotation"]] = None,
     edge_annotations: Optional[Iterable[Any]] = None,
 ) -> Iterator[None]:
-    """Make ``graph`` and its labels what every tool handler reads in this task.
-
-    ``annotations`` is the merged node memory (see :func:`load_tenant_memory`);
-    ``None`` leaves the node labels unbound. All bindings are reset on exit, so
-    one tenant's graph never leaks into the next request on the same worker.
-    """
+    """Make ``graph`` and its labels what every tool handler reads in this task."""
     from evariste.graph.annotations import (
         index_by_node,
         index_edge_annotations_by_endpoint,
@@ -65,11 +50,7 @@ def load_tenant_graph(
     tenant_id: str,
     requested_version: Optional[str],
 ) -> Tuple["Graph", str]:
-    """Return ``(graph, version)``.
-
-    The asked hash is a hint. After a dashboard edit the latest
-    row is the live picture, and a stale pin must not win.
-    """
+    """Return ``(graph, version)``."""
     if requested_version:
         hit = _from_cache_or_store(store, cache, tenant_id, requested_version)
         if hit is not None:
@@ -106,13 +87,7 @@ def load_tenant_memory(
     requested_version: Optional[str],
     extra_stamps: Optional[Iterable["Annotation"]] = None,
 ) -> Tuple["Graph", str, List["Annotation"]]:
-    """Same handshake as :func:`load_tenant_graph`, plus the label index.
-
-    Detector tags (``http_gate``, …) always run. Store rows and
-    local ``.evariste/memory.json`` stamps overlay them. Ask / MCP /
-    ``GET /graph`` should all go through this so the pixels, the
-    prompt, and the tools see one memory.
-    """
+    """Same handshake as :func:`load_tenant_graph`, plus the label index."""
     from evariste.graph.annotations import merge_annotations
 
     graph, version = load_tenant_graph(store, cache, tenant_id, requested_version)

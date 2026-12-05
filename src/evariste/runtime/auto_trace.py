@@ -1,18 +1,4 @@
-"""Background runtime probe when the MCP agent connects.
-
-Starting ``evariste-mcp`` already uploads the static graph; this module
-optionally runs a **short, subprocess-isolated** traced command so
-``timeline`` / ``currents`` / ``pulse`` have real data without the user
-manually running ``evariste run``.
-
-* **Opt-out:** set ``EVARISTE_AUTO_TRACE=0`` (or ``false`` / ``no``).
-* **Custom command:** ``EVARISTE_AUTO_TRACE_CMD="pytest -q -k smoke"``
-  (split with ``shlex``; run under ``evariste run -- …`` from ``repo``).
-
-The default probe is ``pytest --collect-only``: it imports test modules
-(so you get meaningful call edges) without executing test bodies. It
-only runs when the tree looks like a pytest project.
-"""
+"""Background runtime probe when the MCP agent connects."""
 
 from __future__ import annotations
 

@@ -14,8 +14,7 @@ log = logging.getLogger(__name__)
 
 
 def graph_with_memory(store: Store, tenant_id: str, project_id: str):
-    """``(graph, repo_tags, version, annotations)`` for this project, or
-    ``(None, tags, version, [])`` before the first scan."""
+    """``(graph, repo_tags, version, annotations)`` for this project, or ``(None, tags, version, [])`` before the first scan."""
     project = store.projects.get(tenant_id, project_id)
     if project is None:
         raise NotFound("project not found")
@@ -43,8 +42,7 @@ def graph_with_memory(store: Store, tenant_id: str, project_id: str):
 
 
 def project_snapshot_version(store: Store, tenant_id: str, project_id: str) -> Optional[str]:
-    """Snapshot version string for ``project_id`` without deserializing the
-    graph or deriving annotations when the project stream already exists."""
+    """Snapshot version string for ``project_id`` without deserializing the graph or deriving annotations when the project."""
     project = store.projects.get(tenant_id, project_id)
     if project is None:
         raise NotFound("project not found")
@@ -61,12 +59,6 @@ def project_snapshot_version(store: Store, tenant_id: str, project_id: str) -> O
 
 
 # How many nodes/edges we'll ship to the frontend in one payload.
-# Beyond this, we drop ``kind=call`` edges first (the chattiest
-# kind), then ``kind=contains`` nested-descendant edges, keeping
-# cross-repo + ``calls_http`` + ``endpoint`` nodes intact. The cap
-# protects the browser: react-flow's layout algorithm cost is
-# roughly quadratic in node count, so a 5k-node project would hang
-# a tab for a few seconds otherwise.
 _MAX_NODES = 1500
 _MAX_EDGES = 3000
 
@@ -83,12 +75,7 @@ def memory_for_view(
     stored: Optional[Iterable[Any]] = None,
     stamps_root: Any = None,
 ) -> List[Any]:
-    """Detector labels + store rows + local verified stamps.
-
-    Same mix MCP ``brief`` already binds. The graph page used to
-    ship nodes with no labels, so the canvas could not show the
-    memory the tools were already ranking on.
-    """
+    """Detector labels + store rows + local verified stamps."""
     from evariste.agent.recall import load_local_stamps
     from evariste.graph.annotations import merge_annotations
 
@@ -97,9 +84,7 @@ def memory_for_view(
 
 
 def project_snapshot(store: Store, tenant_id: str, project_id: str, repo_tags: set):
-    """This project's graph: its own dashboard scans first, else the
-    newest upload (any stream) that holds one of its repos. Never the
-    account's latest upload of an unrelated workspace."""
+    """This project's graph: its own dashboard scans first, else the newest upload (any stream) that holds one of its repos."""
     meta = store.snapshots.latest(
         tenant_id, stream=project_stream(project_id), legacy_fallback=False)
     if meta is not None:
@@ -121,23 +106,14 @@ def filter_and_shape(
     snapshot_version: Optional[str] = None,
     annotations: Optional[Iterable[Any]] = None,
 ) -> ProjectGraph:
-    """Project an in-memory :class:`Graph` down to the wire shape.
-
-    Factored out so :func:`project_graph` and :func:`ask_project`
-    share the same filtering pass (consistent context between the
-    pixels and the prompt).
-    """
+    """Project an in-memory :class:`Graph` down to the wire shape."""
     from evariste.graph.annotations import count_by_label, index_by_node
 
     ann_list = list(annotations or [])
     by_node = index_by_node(ann_list)
     bookmark_counts = count_by_label(ann_list)
     verified_count = int(bookmark_counts.get("verified") or 0)
-    # First pass: pick the keeper nodes. A node is kept if either
-    # (a) its ``repo`` tag is in the project set, OR (b) the
-    # project set is empty — meaning "project with no repos
-    # attached yet, show everything so the user can see what they
-    # have before they attach".
+    # First pass: pick the keeper nodes.
     show_all = not repo_tags
     kept_ids: set = set()
     kept_nodes: List[GraphNode] = []
@@ -164,11 +140,7 @@ def filter_and_shape(
             labels=sorted({a.label for a in by_node.get(node.id, [])}),
         ))
 
-    # Node cap — keep what the map draws first. The symbol board is
-    # built from ``calls_http`` pairs, so a frontend function that
-    # fetches a route must survive the cut, or every link dies with
-    # it. Then the pair's owners and direct callers, then endpoints,
-    # modules, classes, other functions, globals.
+    # Node cap — keep what the map draws first.
     if len(kept_nodes) > _MAX_NODES:
         linked: set = set()
         for edge in graph.edges:

@@ -1,5 +1,4 @@
-"""``/user/projects/{id}/databases``: named databases, the SQL console, and
-the approvals the chat asks for on guarded ones."""
+"""``/user/projects/{id}/databases``: named databases, the SQL console, and the approvals the chat asks for on guarded."""
 from __future__ import annotations
 
 from typing import List, Optional, Tuple
@@ -200,8 +199,7 @@ def run_database_sql(
     auth: Tuple[Tenant, Optional[str]] = Depends(_user_dep),
     store: Store = Depends(_get_store),
 ) -> SqlResult:
-    """The console: reads always run (rolled back); a write on a guarded
-    database needs ``confirm``, and a read-only one refuses it."""
+    """The console: reads always run (rolled back); a write on a guarded database needs ``confirm``, and a read-only one."""
     tenant, user_id = auth
     db = store.databases.get(tenant.id, project_id, database_id)
     if db is None:

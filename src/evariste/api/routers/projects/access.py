@@ -1,10 +1,4 @@
-"""Who works on a project and what they may do.
-
-``/user/projects/{id}/access`` and ``/members``: the people on one project;
-the account admin invites by email, changes a role or removes someone.
-``/user/people``: the team account as a whole, everyone and the projects
-each reaches.
-"""
+"""Who works on a project and what they may do."""
 
 from __future__ import annotations
 

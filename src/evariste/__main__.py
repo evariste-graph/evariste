@@ -1,8 +1,4 @@
-"""Allow ``python -m evariste …`` after a pip install.
-
-The curl installer uses this so we don't require ``~/.local/bin`` to be
-on PATH before the first ``login`` / ``bootstrap`` / ``add-to-workspace``.
-"""
+"""Allow ``python -m evariste …`` after a pip install."""
 
 from __future__ import annotations
 

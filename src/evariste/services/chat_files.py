@@ -1,13 +1,4 @@
-"""Files from the user's computer, joined to chat turns.
-
-The bytes are kept in ``chat_files``. The type is read from the bytes:
-UTF-8 text is inlined in the prompt, images and PDFs go to the model as
-media. Anything else is refused.
-
-Limits: ``MAX_FILE_BYTES`` per file, ``MAX_TURN_MEDIA_BYTES`` of media
-per turn (Gemini's inline cap), and ``ACCOUNT_QUOTA_BYTES`` per account,
-past which the files used longest ago are deleted.
-"""
+"""Files from the user's computer, joined to chat turns."""
 from __future__ import annotations
 
 import base64

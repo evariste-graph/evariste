@@ -1,9 +1,4 @@
-"""chat turns: the question, the streamed trace and the answer, written as the turn runs
-
-Revision ID: 0008
-Revises: 0007
-Create Date: 2026-11-04 19:40:00
-"""
+"""chat turns: the question, the streamed trace and the answer, written as the turn runs"""
 from __future__ import annotations
 
 from typing import Sequence, Union

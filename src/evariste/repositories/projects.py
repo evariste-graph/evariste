@@ -1,5 +1,4 @@
-"""Projects, repos and OAuth integrations. Every call is tenant-scoped:
-a cross-tenant id behaves like a missing one so the API answers 404."""
+"""Projects, repos and OAuth integrations."""
 from __future__ import annotations
 
 import secrets

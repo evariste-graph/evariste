@@ -14,12 +14,7 @@ from evariste.scanner.engine import scan as _scan
 
 
 def _run_stdio(ctx: Context) -> None:
-    """Blocking read-parse-dispatch-write loop.
-
-    One JSON object per line in, one per line out. Parse failures are
-    reported via JSON-RPC (with ``id: null``) rather than closing the
-    stream — robust clients send odd whitespace and we shouldn't die.
-    """
+    """Blocking read-parse-dispatch-write loop."""
     log_stderr(f"ready (nodes={len(current_graph().nodes)}, "
          f"server={ctx.server_url or 'local-scan'})")
     for line in sys.stdin:
@@ -59,18 +54,7 @@ def serve_stdio(
     server: Optional[str] = None,
     auth_token: Optional[str] = None,
 ) -> None:
-    """Run the MCP server on stdio until stdin closes.
-
-    Exactly one of ``path`` or ``server`` should be given:
-
-    - ``path``: scan a local directory/file on startup. Runtime tools
-      will return empty results (no process is feeding events).
-    - ``server``: URL of a running Évariste server. We fetch its graph
-      over HTTP and proxy runtime queries to it. This is how you get
-      the "live" data-flow story.
-
-    Both can be set — the remote graph wins.
-    """
+    """Run the MCP server on stdio until stdin closes."""
     ctx = Context(source_path=path, server_url=server, auth_token=auth_token)
 
     if server is not None:

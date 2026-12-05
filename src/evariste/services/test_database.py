@@ -1,17 +1,4 @@
-"""The database a project's previews run against.
-
-Two modes, stored per project:
-
-* ``generated`` (default): a SQLite file built from the scanned ORM
-  models with filler rows (:mod:`evariste.analysis.testdb`). Rebuilt after every
-  rescan, so it follows the schema.
-* ``custom``: the team's own test database, entered as environment
-  variables in the dashboard and sealed at rest
-  (:mod:`.secrets_box`).
-
-Either way a preview gets only these variables on top of a minimal
-environment: never this server's secrets, never its database.
-"""
+"""The database a project's previews run against."""
 from __future__ import annotations
 
 import logging
@@ -121,8 +108,7 @@ def with_dotnet_aliases(env: Dict[str, str]) -> Dict[str, str]:
 
 
 def preview_env(store: Any, tenant_id: str, project_id: str) -> Optional[Dict[str, str]]:
-    """Variables for the apps under preview, or ``None`` when there is
-    no test database yet (the preview then runs without one)."""
+    """Variables for the apps under preview, or ``None`` when there is no test database yet (the preview then runs without."""
     row = store.test_db.get(tenant_id, project_id)
     if row.mode == "custom":
         env = custom_env(store, tenant_id, project_id)

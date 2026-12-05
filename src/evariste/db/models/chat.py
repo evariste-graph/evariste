@@ -10,12 +10,7 @@ from evariste.db.base import Base, created_at, now
 
 
 class ChatTurn(Base):
-    """One question and what the turn has streamed so far; the answer once done.
-
-    ``status`` is ``running``, ``done``, ``error`` or ``interrupted`` (the
-    server restarted mid-turn). The id is the browser's, sent with the
-    question, so the browser knows it before the answer exists.
-    """
+    """One question and what the turn has streamed so far; the answer once done."""
 
     __tablename__ = "chat_turns"
     __table_args__ = (Index("ix_chat_turns_chat", "tenant_id", "project_id", "chat_id"),)

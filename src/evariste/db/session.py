@@ -1,9 +1,4 @@
-"""Engine, session factory and schema migration for one database URL.
-
-``Database("~/.evariste/server/tenants.db")`` opens SQLite;
-``Database("postgresql://…")`` opens Postgres through psycopg 3. Either way
-the schema is brought to the latest Alembic revision on open.
-"""
+"""Engine, session factory and schema migration for one database URL."""
 from __future__ import annotations
 
 import os
@@ -76,13 +71,7 @@ class Database:
 
     @contextmanager
     def transaction(self) -> Iterator[Session]:
-        """Atomic Unit of Work spanning multiple repository calls.
-
-        Any nested ``self.session()`` inside this block reuses the same
-        SQLAlchemy session and flushes without committing; the outer block
-        commits once on success or rolls back every write on error.
-        Nested ``transaction()`` calls use a SAVEPOINT.
-        """
+        """Atomic Unit of Work spanning multiple repository calls."""
         existing = self._tx_session.get()
         if existing is not None:
             with existing.begin_nested():
@@ -102,8 +91,7 @@ class Database:
 
     @contextmanager
     def session(self) -> Iterator[Session]:
-        """Unit of work: joins an active ``transaction()`` if present, otherwise
-        opens a short session that commits on success and rolls back on error."""
+        """Unit of work: joins an active ``transaction()`` if present, otherwise opens a short session that commits on success."""
         active = self._tx_session.get()
         if active is not None:
             yield active
@@ -157,9 +145,7 @@ _LLM_USAGE_DDL = (
 
 
 def _adopt_legacy_schema(connection) -> bool:  # noqa: ANN001
-    """True when ``connection`` holds a pre-Alembic database, now brought to
-    legacy version 23, so it can be stamped at revision 0001 instead of
-    having 0001 create tables that already exist."""
+    """True when ``connection`` holds a pre-Alembic database, now brought to legacy version 23, so it can be stamped at."""
     from sqlalchemy import inspect, text
 
     tables = set(inspect(connection).get_table_names())

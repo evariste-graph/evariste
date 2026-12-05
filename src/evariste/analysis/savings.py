@@ -1,30 +1,4 @@
-"""Token and time the graph saved versus opening the files.
-
-A BYOK turn already receives token counts from the provider. After
-a graph read, the next request's prompt is larger by the tokens
-that provider counted for the tool result:
-
-    growth = next_input - this_input - this_output
-
-That growth covers some number of characters of tool text. The
-same rate, applied to the file text the tool did not send, is the
-baseline. Saved tokens are the difference. A response with no
-usage block adds nothing — we do not invent a tokenizer — except when
-the caller asks for an estimate: a Cursor turn reports one token total
-for the whole run, so each round's share is taken at
-:data:`CHARS_PER_TOKEN`, and the turn is marked ``estimated``.
-
-Time uses :data:`SECONDS_PER_1K_TOKENS` on that saved count.
-
-Three rules keep the number honest:
-
-* Every graph call costs, including ``recall`` and ``flag`` which
-  stand in for no file.
-* A round that mixed graph and file tools splits its growth by the
-  characters each returned.
-* A file the agent also read whole in the same turn earns nothing:
-  the graph did not spare it.
-"""
+"""Token and time the graph saved versus opening the files."""
 from __future__ import annotations
 
 import json
@@ -34,13 +8,9 @@ from typing import Any, Dict, Iterable, List, Optional, Set
 SECONDS_PER_1K_TOKENS = 8
 # The usual rate for code in current tokenizers; only used for an estimate.
 CHARS_PER_TOKEN = 4
-# Every later request re-sends a tool result, so a file the graph spared is
-# also spared from each of them. The chat loop stubs old results (two rounds
-# kept, then one batch), so a result rides about this many requests at most.
+# Every later request re-sends a tool result, so a file the graph spared is also spared from each of them.
 RESEND_CAP = 5
-# When ``estimate`` is on and the snapshot has no source text (or paths did
-# not resolve), each graph answer is treated as standing in for this many
-# times its own size — typical excerpt ≪ whole file. Marks the turn estimated.
+# When ``estimate`` is on and the snapshot has no source text (or paths did not resolve), each graph answer.
 ESTIMATE_FILE_MULT = 6
 
 # Graph reads that stand in for opening a file.
@@ -64,15 +34,7 @@ def credit_turn(
     usage: Optional[Iterable[Dict[str, Any]]] = None,
     estimate: bool = False,
 ) -> Dict[str, int]:
-    """Sum one chat turn from the provider's own token counts.
-
-    Each call is ``{"name", "arguments", "content", "round"}``.
-    ``round`` is the LLM request that asked for the tool.
-    ``usage`` is one ``{"input_tokens", "output_tokens"}`` per LLM
-    request, in order, including the final answer. ``graph.sources``
-    supplies the file text that was not sent. A file with no stored
-    source adds nothing.
-    """
+    """Sum one chat turn from the provider's own token counts."""
     calls = list(calls)
     rounds = [dict(row) for row in (usage or [])]
     by_round: Dict[int, List[Dict[str, Any]]] = {}
@@ -160,10 +122,7 @@ def credit_turn(
                     files[p] = c
                     first_round.setdefault(p, 0)
                     baseline_estimated = True
-    # Cursor (no per-request usage): if the snapshot sized nothing useful,
-    # estimate a whole-file stand-in from each measured graph answer that
-    # did not resolve to a file the agent also ``read_file``'d. When the
-    # graph hit *was* also read whole, the graph did not spare it — no synth.
+    # Cursor (no per-request usage): if the snapshot sized nothing useful, estimate a whole-file stand-in from.
     if estimate and measured > 0 and tool_chars > 0:
         probe = sum(files.values())
         if probe * measured // tool_chars <= measured:
@@ -235,9 +194,7 @@ def credit_turn(
 
 
 def _resends(rounds: List[Dict[str, Any]], index: int, *, total_rounds: Optional[int] = None) -> int:
-    """Requests that carry a result asked for in request ``index``: every
-    later one, up to :data:`RESEND_CAP`. One when the run gave no per-request
-    counts (Cursor single-step)."""
+    """Requests that carry a result asked for in request ``index``: every later one, up to :data:`RESEND_CAP`."""
     n = total_rounds if total_rounds is not None else len(rounds)
     return max(1, min(RESEND_CAP, n - index - 1))
 
@@ -251,11 +208,7 @@ def _target(args: Dict[str, Any]) -> str:
 
 
 def _was_read(graph_path: str, read_whole: Set[str]) -> bool:
-    """Did ``read_file`` open this graph file during the turn?
-
-    Graph paths are absolute scan-time paths; checkout paths start
-    with the repo folder. Matching drops that folder.
-    """
+    """Did ``read_file`` open this graph file during the turn?"""
     norm = graph_path.replace("\\", "/")
     for rel in read_whole:
         rel = rel.replace("\\", "/").lstrip("./")
@@ -272,12 +225,7 @@ def _short(path: str) -> str:
 
 
 def _prompt_growth(rounds: List[Dict[str, Any]], index: int) -> Optional[int]:
-    """Tokens the provider counted for the messages added after ``index``.
-
-    The next request's input includes the previous prompt, the
-    previous completion, and the tool results. Subtracting the first
-    two leaves the tool results, in the provider's tokenizer.
-    """
+    """Tokens the provider counted for the messages added after ``index``."""
     if index < 0 or index + 1 >= len(rounds):
         return None
     current = rounds[index]
@@ -428,11 +376,7 @@ def _match_file(graph: Any, rel: str) -> Optional[str]:
 
 
 def _char_count(graph: Any, path: str) -> int:
-    """Characters of stored source for ``path``.
-
-    The snapshot keeps the file text. Without that copy there is
-    no character count to scale by the provider's token rate.
-    """
+    """Characters of stored source for ``path``."""
     if graph is None or not path:
         return 0
     sources = getattr(graph, "sources", None) or {}

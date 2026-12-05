@@ -1,18 +1,4 @@
-"""How hard each place on a change map is, computed from the graph alone.
-
-The change map (:func:`evariste.agent.recall.change_map`) says *where* a
-request lands. This module says *how hard* each place is and what else
-breaks if it changes, with no model call: span, callers, whether it is
-a contract between apps, whether a test reaches it. The score picks the
-model for the turn, so the choice itself costs no tokens.
-
-Tiers:
-
-* ``small``  — a leaf with few callers and a test: a cheap model writes it.
-* ``medium`` — several callers, or untested: cheap model, smart verify.
-* ``hard``   — a route, schema or fetch other apps read, or a hub: the
-  model the user picked.
-"""
+"""How hard each place on a change map is, computed from the graph alone."""
 from __future__ import annotations
 
 import json
@@ -117,10 +103,7 @@ def blast_radius(graph: Graph, node_id: str, on_map: set, *,
 
 def plan_change(graph: Graph, steps: Sequence[Dict[str, Any]],
                 tests_by_id: Optional[Dict[str, List[str]]] = None) -> Dict[str, Any]:
-    """Score every place on the map; the turn's tier is its hardest place.
-
-    Many small places still add up: more than six edits is at least medium.
-    """
+    """Score every place on the map; the turn's tier is its hardest place."""
     in_calls, in_http = edge_index(graph)
     on_map = {s["id"] for s in steps if s.get("id")}
     places: List[Dict[str, Any]] = []
@@ -143,9 +126,7 @@ def plan_change(graph: Graph, steps: Sequence[Dict[str, Any]],
     return {"score": top, "tier": tier, "places": places}
 
 
-# A cheap model per provider, for small and medium turns. The model the
-# user picked stays on hard turns. ``EVARISTE_CHEAP_MODELS`` overrides:
-# ``{"anthropic": "claude-haiku-5-5", "cursor": "composer-2.5-fast"}``.
+# A cheap model per provider, for small and medium turns.
 CHEAP_MODELS: Dict[str, str] = {"anthropic": "claude-haiku-5-5"}
 # Medium turns edit real code; a provider listed here gets its middle model
 # for them instead of the cheap one.
@@ -182,8 +163,7 @@ def pick_model(provider: str, chosen: str, tier: str,
 
 
 def landed_checks(graph: Graph, node_ids: Sequence[str]) -> List[str]:
-    """Front-to-back checks on what a turn touched, from the graph: a route
-    nothing fetches, a fetch that reaches no route. Local, no tokens."""
+    """Front-to-back checks on what a turn touched, from the graph: a route nothing fetches, a fetch that reaches no route."""
     _in_calls, in_http = edge_index(graph)
     hits_route = {src for fetchers in in_http.values() for src in fetchers}
     out: List[str] = []

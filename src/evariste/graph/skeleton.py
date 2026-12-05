@@ -1,14 +1,4 @@
-"""AST-aware structural skeleton compression for source excerpts.
-
-Turns medium/large symbol bodies into compact skeletons (decorators, signatures,
-types, control-flow headers, calls, returns, raises) while preserving exact
-original line numbers so an LLM can read 3–5× more symbols in the same token
-budget, then ask for ``excerpt(id=…, full=true)`` only on the exact symbols it
-plans to edit.
-
-Lives in :mod:`evariste.graph` (leaf package) so both :mod:`evariste.agent`
-and :mod:`evariste.mcp` can use it without layering violations.
-"""
+"""AST-aware structural skeleton compression for source excerpts."""
 from __future__ import annotations
 
 import ast
@@ -44,11 +34,7 @@ _BRACE_METHOD_RE = re.compile(
 
 
 def source_hash(text: str) -> str:
-    """Short stable content hash used by the session dedup ledger.
-
-    Any edit to the file changes this hash immediately, guaranteeing that a
-    dedup pointer is never served after the underlying code has changed.
-    """
+    """Short stable content hash used by the session dedup ledger."""
     return hashlib.sha1(text.encode("utf-8", errors="replace")).hexdigest()[:12]
 
 
@@ -321,13 +307,7 @@ def compress_skeleton(
     start_line: int = 1,
     min_lines: int = DEFAULT_MIN_LINES,
 ) -> Tuple[List[Tuple[Optional[int], str]], bool]:
-    """Compress a symbol's source into a line-numbered structural skeleton.
-
-    Returns ``(rows, was_compressed)`` where each row is ``(lineno, text)``
-    with ``lineno is None`` for collapsed ellipsis markers. If the symbol is
-    short or compression saves less than 20%, returns all lines verbatim with
-    ``was_compressed=False``.
-    """
+    """Compress a symbol's source into a line-numbered structural skeleton."""
     lines = code.splitlines()
     verbatim = lambda: ([(start_line + i, ln) for i, ln in enumerate(lines)], False)
     if len(lines) < min_lines:

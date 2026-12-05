@@ -1,9 +1,4 @@
-"""mark the example project by kind instead of by name
-
-Revision ID: 0004
-Revises: 0003
-Create Date: 2026-10-29 14:40:00
-"""
+"""mark the example project by kind instead of by name"""
 from __future__ import annotations
 
 import time

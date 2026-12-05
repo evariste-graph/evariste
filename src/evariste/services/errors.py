@@ -1,8 +1,4 @@
-"""Errors a use case raises when it refuses a request.
-
-Services stay transport-agnostic: they raise these, and the gateway maps
-``status_code`` to the HTTP answer (:func:`evariste.api.errors.install_error_handlers`).
-"""
+"""Errors a use case raises when it refuses a request."""
 
 from __future__ import annotations
 

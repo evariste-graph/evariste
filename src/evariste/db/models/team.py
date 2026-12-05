@@ -1,10 +1,4 @@
-"""Who may work on a project: one person per project (``ProjectMember``).
-
-The account (tenant) is the team account; its owners decide which projects
-each person reaches and what they may do there. ``Team`` / ``TeamMember`` /
-``ProjectGrant`` are the earlier group model, copied into ``ProjectMember``
-by migration 0006 and no longer read.
-"""
+"""Who may work on a project: one person per project (``ProjectMember``)."""
 from __future__ import annotations
 
 from typing import Optional
@@ -30,8 +24,7 @@ class Team(Base):
 
 
 class TeamMember(Base):
-    """One person on a team, by email. ``user_id`` is set once they have an
-    account in this tenant; until then the row is a pending invite."""
+    """One person on a team, by email."""
 
     __tablename__ = "team_members"
     __table_args__ = (UniqueConstraint("team_id", "email"),)
@@ -49,13 +42,7 @@ class TeamMember(Base):
 
 
 class ProjectGrant(Base):
-    """What one team may do on one project.
-
-    ``role``: ``read`` (graph, ask and plan turns) or ``write`` (edit turns,
-    push its branches). ``can_push_main`` lets it push onto the default
-    branch. ``branches`` is a comma list of glob patterns the team may work
-    on (``evariste/*,feature/*``); ``*`` is any branch.
-    """
+    """What one team may do on one project."""
 
     __tablename__ = "project_grants"
     __table_args__ = (UniqueConstraint("project_id", "team_id"),)
@@ -74,13 +61,7 @@ class ProjectGrant(Base):
 
 
 class ProjectMember(Base):
-    """One person on one project, by email, and what they may do there.
-
-    ``role``: ``read`` (graph, ask and plan turns) or ``write`` (edit turns,
-    push its branches). ``can_push_main`` lets them push onto the default
-    branch. ``branches``: comma list of glob patterns (``evariste/*``); ``*``
-    is any. ``user_id`` is set once they have an account in this tenant;
-    until then the row is a pending invite."""
+    """One person on one project, by email, and what they may do there."""
 
     __tablename__ = "project_members"
     __table_args__ = (UniqueConstraint("project_id", "email"),)

@@ -2,10 +2,7 @@
 
 from __future__ import annotations
 
-# Pinned to the widely-deployed MCP revision. Newer revs (2025-03-26+)
-# add resources/prompts/streaming — we don't need them yet and clients
-# that speak the newer rev will still accept this one during the
-# initialize handshake's version negotiation.
+# Pinned to the widely-deployed MCP revision.
 PROTOCOL_VERSION = "2024-11-05"
 SERVER_NAME = "evariste"
 
@@ -17,10 +14,7 @@ except Exception:   # pragma: no cover — belt-and-suspenders
     _PKG_VERSION = "0.0.0"
 SERVER_VERSION = _PKG_VERSION
 
-# Hard cap on how many edges/nodes a single tool call may return. Agents
-# that ask for "everything" should still get a bounded response — blowing
-# the context window with 50k edges is worse than giving a truncated set
-# with an explicit ``truncated: true`` flag.
+# Hard cap on how many edges/nodes a single tool call may return.
 DEFAULT_LIMIT = 200
 MAX_LIMIT = 2000
 

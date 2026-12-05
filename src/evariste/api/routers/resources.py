@@ -1,9 +1,4 @@
-"""Repo CRUD + audit-log paging.
-
-Both surfaces use ``_user_dep`` because write-side audit events
-need the acting ``user_id`` and the log reader is a logged-in
-operation anyway.
-"""
+"""Repo CRUD + audit-log paging."""
 
 from __future__ import annotations
 
@@ -29,9 +24,7 @@ def list_repos(
     store: Store = Depends(_get_store),
 ) -> List[RepoRead]:
     tenant, _ = auth
-    # SQLModel row → RepoRead by attribute: FastAPI does this
-    # itself because ``response_model=List[RepoRead]``. No hand
-    # mapper needed.
+    # SQLModel row → RepoRead by attribute: FastAPI does this itself because ``response_model=List[RepoRead]``.
     return store.repos.list(tenant.id)         # type: ignore[return-value]
 
 
@@ -42,13 +35,7 @@ def create_repo(
     auth: Tuple[Tenant, Optional[str]] = Depends(_user_dep),
     store: Store = Depends(_get_store),
 ) -> RepoRead:
-    """Register a repo under the current tenant.
-
-    Request body is the :class:`RepoCreate` SQLModel; the inserted
-    row comes back as :class:`Repo` and FastAPI serialises it
-    through :class:`RepoRead` which drops the internal
-    ``tenant_id`` / ``owner_user_id`` columns.
-    """
+    """Register a repo under the current tenant."""
     tenant, user_id = auth
     repo = store.repos.create(
         tenant_id=tenant.id, owner_user_id=user_id, name=body.name,
@@ -84,9 +71,7 @@ def delete_repo(
     return {"ok": True}
 
 
-# --------------------------------------------------------------- #
-# Audit log — "all sort of logs"                                  #
-# --------------------------------------------------------------- #
+# Audit log — "all sort of logs"
 @router.get("/logs", response_model=AuditPage)
 def read_logs(
     auth: Tuple[Tenant, Optional[str]] = Depends(_user_dep),
@@ -94,13 +79,7 @@ def read_logs(
     limit: int = 50,
     before_id: Optional[int] = None,
 ) -> AuditPage:
-    """Page the tenant's audit log in reverse chronological order.
-
-    :class:`AuditLogRead.from_row` is the single place where
-    ``metadata_json`` (storage) is parsed back into ``metadata``
-    (dict, API shape). The frontend doesn't have to touch JSON
-    twice.
-    """
+    """Page the tenant's audit log in reverse chronological order."""
     tenant, _ = auth
     rows = store.audit.list(tenant.id, limit=limit, before_id=before_id)
     entries = [AuditLogRead.from_row(r) for r in rows]

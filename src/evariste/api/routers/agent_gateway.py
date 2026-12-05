@@ -1,22 +1,4 @@
-"""Hosted agent turn — ``POST /v1/agent/turn``.
-
-Lets a customer drive one **multi-step tool‑using** conversation round-trip
-where:
-
-* **Évariste Bearer token** — identifies the tenant and loads their
-  uploaded graph + runtime rings (same as MCP/WebSocket).
-* **BYOK ``llm_api_key``** — forwarded **only** to the chosen vendor
-  (OpenAI / Anthropic / Google) for that request.  We never log it or
-  write it to SQLite.
-
-The request body uses **OpenAI-style chat messages** (``system`` /
-``user`` / ``assistant`` / ``tool``) so one client can talk to every
-provider; Anthropic and Gemini adapters translate under the hood.
-
-This is intentionally minimal — a foundation for a future ``evariste``
-CLI or web agent.  It is **not** a full IDE; streaming and long‑horizon
-sessions can layer on later without changing the auth model.
-"""
+"""Hosted agent turn — ``POST /v1/agent/turn``."""
 
 from __future__ import annotations
 
@@ -50,12 +32,7 @@ _log = logging.getLogger(__name__)
 def _unpack_completion(
     result: Any,
 ) -> tuple:
-    """Accept a provider result with or without a usage dict.
-
-    The live adapters return ``(text, tool_calls, usage)``. A test
-    double that still returns the older pair is treated as a call
-    the provider did not meter.
-    """
+    """Accept a provider result with or without a usage dict."""
     if isinstance(result, tuple) and len(result) >= 3:
         text, tcalls, usage = result[0], result[1], result[2]
     elif isinstance(result, tuple) and len(result) == 2:
@@ -169,9 +146,7 @@ def _step_target(args: Dict[str, Any]) -> str:
 
 
 class ProtocolGate:
-    """Step 2 of the protocol, enforced: an existing file is written
-    only after its nodes were inspected (or the file read) this turn.
-    New files pass; ``anticipate`` covers them in the prompt."""
+    """Step 2 of the protocol, enforced: an existing file is written only after its nodes were inspected (or the file read)."""
 
     _LOOK_TOOLS = frozenset({"inspect", "trace", "pinpoint", "anticipate", "excerpt"})
 
@@ -217,15 +192,7 @@ class ProtocolGate:
         })
 
 
-# --------------------------------------------------------------- #
-# Reusable agent turn loop                                        #
-# --------------------------------------------------------------- #
-# Extracted (Oct 2026) so the dashboard's
-# ``POST /user/projects/{id}/ask`` can run the same loop without
-# duplicating ~110 LOC of httpx + tool-call orchestration. Signature
-# is deliberately parameterised by every piece of request state —
-# no reads of ``request.app.state`` here, so unit tests and
-# non-FastAPI callers can both hit it.
+# Reusable agent turn loop
 
 # How Anthropic, OpenAI and Gemini word an account with no credit left.
 _NO_CREDIT = ("credit balance is too low", "insufficient_quota", "exceeded your current quota",
@@ -237,10 +204,7 @@ def _out_of_credit(detail: str) -> bool:
     return any(marker in text for marker in _NO_CREDIT)
 
 
-# Every round re-sends the whole history, so a result stays on the bill
-# until the turn ends. One result stops at about 8k tokens; results older
-# than KEEP_ROUNDS become stubs once they pass COMPACT_AT_CHARS, all at
-# once, so the cached prefix breaks once per batch rather than every round.
+# Every round re-sends the whole history, so a result stays on the bill until the turn ends.
 MAX_TOOL_RESULT_CHARS = 32_000
 KEEP_ROUNDS = 2
 COMPACT_AT_CHARS = 120_000
@@ -256,8 +220,7 @@ def cap_tool_result(text: str, limit: int = MAX_TOOL_RESULT_CHARS) -> str:
 def compact_tool_results(live: List[Tuple[int, Dict[str, Any]]], round_no: int, *,
                          keep: int = KEEP_ROUNDS, at: int = COMPACT_AT_CHARS,
                          ) -> List[Tuple[int, Dict[str, Any]]]:
-    """Stub, in place, the tool messages from rounds older than ``keep`` once
-    they hold ``at`` characters; returns the messages still whole."""
+    """Stub, in place, the tool messages from rounds older than ``keep`` once they hold ``at`` characters; returns the."""
     old = [m for r, m in live if r <= round_no - keep]
     if sum(len(str(m.get("content") or "")) for m in old) < at:
         return live
@@ -288,35 +251,7 @@ async def run_agent_turn(
     mapped: bool = False,
     initial_shown: Optional[List[Dict[str, Any]]] = None,
 ) -> AgentTurnResponse:
-    """Run one multi-step BYOK agent turn.
-
-    This is the hot path for both the hosted ``/v1/agent/turn`` and
-    the dashboard's ``/user/projects/{id}/ask`` proxy. The loop:
-
-    1. Load the tenant's latest graph snapshot (``store.snapshots.load_graph``)
-       and pin it as the active one so any tool call reads from it.
-    2. For each round (up to ``body.max_tool_rounds``):
-       a. Call the LLM provider with the current message history
-          plus the tool specs.
-       b. If the model returned ``tool_calls``, execute each one
-          via :func:`agent_tools.mcp_tool_result_text` and append
-          both the assistant message AND the tool-result message
-          to the history.
-       c. If no tool calls, return the final assistant message.
-    3. If we hit ``max_tool_rounds`` without a plain answer,
-       return a short message explaining that.
-
-    ``extra_system`` is prepended to the messages list as an extra
-    system-role message — the dashboard uses this to inject a
-    "here's what this project is" brief before the first user turn.
-
-    ``on_event`` receives the turn as it happens: ``thinking`` and
-    ``text`` chunks (Anthropic streams them) and one ``step`` per
-    tool call.
-
-    ``mapped``: ``extra_system`` already carries the change map, so the
-    loop does not recall the request a second time.
-    """
+    """Run one multi-step BYOK agent turn."""
 
     def _event(ev: Dict[str, Any]) -> None:
         if on_event is None:
@@ -390,65 +325,32 @@ async def run_agent_turn(
                 while rounds < body.max_tool_rounds:
                     rounds += 1
                     whole = compact_tool_results(whole, rounds)
-                    # Q&A: first shot is the recall card only. Sending seek/
-                    # inspect on turn one invites the model to wander and
-                    # the customer pays for it. File-edit turns keep tools
-                    # because write_file cannot wait.
+                    # Q&A: first shot is the recall card only.
                     round_tools = tool_specs
                     if (card or mapped) and extra_tool_specs is None and rounds == 1:
                         round_tools = []
                     with span("evariste.llm", f"{body.provider}.{body.model}", round=rounds):
+                        common = dict(
+                            client=client, model=body.model, tools=round_tools,
+                            api_key=body.llm_api_key, reasoning=body.reasoning,
+                            max_output_tokens=body.max_output_tokens, temperature=body.temperature,
+                        )
+                        delta_cb = _on_delta if on_event is not None else None
                         if body.provider == "openai":
-                            safe = sanitize_openai_messages(messages)
                             raw = await complete_openai(
-                                client=client,
-                                model=body.model,
-                                messages=safe,
-                                tools=round_tools,
-                                api_key=body.llm_api_key,
+                                **common, messages=sanitize_openai_messages(messages),
                                 base_url=body.openai_base_url or "https://api.openai.com/v1",
-                                reasoning=body.reasoning,
-                                max_output_tokens=body.max_output_tokens,
-                                temperature=body.temperature,
                             )
                         elif body.provider == "openrouter":
                             from evariste.services.openrouter import BASE_URL as OPENROUTER_URL
                             raw = await complete_openai(
-                                client=client,
-                                model=body.model,
-                                messages=sanitize_openai_messages(messages),
-                                tools=round_tools,
-                                api_key=body.llm_api_key,
-                                base_url=OPENROUTER_URL,
-                                reasoning=body.reasoning,
-                                max_output_tokens=body.max_output_tokens,
-                                temperature=body.temperature,
-                                on_delta=_on_delta if on_event is not None else None,
-                                openrouter=True,
+                                **common, messages=sanitize_openai_messages(messages),
+                                base_url=OPENROUTER_URL, on_delta=delta_cb, openrouter=True,
                             )
                         elif body.provider == "anthropic":
-                            raw = await complete_anthropic(
-                                client=client,
-                                model=body.model,
-                                messages=messages,
-                                tools=round_tools,
-                                api_key=body.llm_api_key,
-                                reasoning=body.reasoning,
-                                max_output_tokens=body.max_output_tokens,
-                                temperature=body.temperature,
-                                on_delta=_on_delta if on_event is not None else None,
-                            )
+                            raw = await complete_anthropic(**common, messages=messages, on_delta=delta_cb)
                         elif body.provider == "gemini":
-                            raw = await complete_gemini(
-                                client=client,
-                                model=body.model,
-                                messages=messages,
-                                tools=round_tools,
-                                api_key=body.llm_api_key,
-                                reasoning=body.reasoning,
-                                max_output_tokens=body.max_output_tokens,
-                                temperature=body.temperature,
-                            )
+                            raw = await complete_gemini(**common, messages=messages)
                         else:   # pragma: no cover
                             raise HTTPException(400, "unknown provider")
                     text, tcalls, usage = _unpack_completion(raw)

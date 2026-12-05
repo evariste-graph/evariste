@@ -1,9 +1,4 @@
-"""files joined to chat turns, stored in the database
-
-Revision ID: 0003
-Revises: 0002
-Create Date: 2026-10-29 14:00:00
-"""
+"""files joined to chat turns, stored in the database"""
 from __future__ import annotations
 
 from typing import Sequence, Union

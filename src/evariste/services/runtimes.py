@@ -1,10 +1,4 @@
-"""Per-project language SDK versions — detect, pick, install under ``tools_dir``.
-
-Same shape for every language: options list, detected version from the
-checkout, chosen (manual or detected) version, whether that build is on disk.
-Installs are versioned (``/data/tools/dotnet/8.0``, ``…/node/22``, …) so two
-projects can use different majors on one machine.
-"""
+"""Per-project language SDK versions — detect, pick, install under ``tools_dir``."""
 from __future__ import annotations
 
 import json

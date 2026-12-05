@@ -1,16 +1,4 @@
-"""Compact, zero-repetition Markdown & table rendering for MCP tool answers.
-
-JSON arrays of objects burn tokens by repeating every key name, quote, brace,
-absolute workspace directory, and module prefix on every row.  Every MCP tool
-flows through :func:`format_tool_text` so ``content[0].text`` (read by Cursor,
-Claude Code, Codex, and Évariste's own ``/ask`` loop) renders:
-
-1. **Repo-relative paths** — never ``/Users/.../workspace/...``.
-2. **Factored directory / module prefixes** — shared directories appear once in
-   the section header; consecutive rows in the same file use ``"``.
-3. **Markdown tables** — column names appear once at the top; empty / zero
-   fields (``callees_count: 0``, ``parent: null``, ``via: "call"``) are omitted.
-"""
+"""Compact, zero-repetition Markdown & table rendering for MCP tool answers."""
 
 from __future__ import annotations
 
@@ -22,9 +10,7 @@ from evariste.graph.model import Graph, current_graph
 from evariste.graph.paths import graph_root, rel_path
 
 
-# --------------------------------------------------------------------------- #
-# Path & prefix helpers                                                       #
-# --------------------------------------------------------------------------- #
+# Path & prefix helpers
 
 
 def _at(file: Any, line: Any = None, end_line: Any = None,
@@ -40,12 +26,7 @@ def _at(file: Any, line: Any = None, end_line: Any = None,
 
 
 def split_common_dir(paths: Sequence[str]) -> Tuple[str, List[str]]:
-    """Factor out the shared parent folder when >=2 paths live under one directory.
-
-    Returns ``(common_dir, shortened_paths)``.  When all rows live in the exact
-    same file, ``common_dir`` is that full file path and ``shortened_paths`` is
-    all ``""`` so the caller can drop the ``file`` column completely.
-    """
+    """Factor out the shared parent folder when >=2 paths live under one directory."""
     non_empty = [p for p in paths if p and p != "-"]
     if len(non_empty) < 2:
         return "", list(paths)
@@ -114,9 +95,7 @@ _KIND_SHORT = {
 }
 
 
-# --------------------------------------------------------------------------- #
-# Per-tool formatters                                                         #
-# --------------------------------------------------------------------------- #
+# Per-tool formatters
 
 
 def _fmt_recall(payload: Dict[str, Any], _g: Optional[Graph]) -> str:
@@ -194,12 +173,7 @@ def _fmt_annotations_inline(anns: Sequence[Dict[str, Any]]) -> str:
 
 
 def _common_dot_prefix(ids: Sequence[str], *, keep_parent: bool = False) -> str:
-    """Longest shared ``pkg.sub`` dot-prefix across >=2 dotted identifiers.
-
-    When ``keep_parent=True``, retains at least one ``<module>.<symbol>``
-    segment in every shortened identifier so suffix resolution in
-    :func:`ensure_node` stays unambiguous across modules.
-    """
+    """Longest shared ``pkg.sub`` dot-prefix across >=2 dotted identifiers."""
     if len(ids) < 2 or not all("." in s for s in ids):
         return ""
     prefixes = [s.rsplit(".", 1)[0] for s in ids]

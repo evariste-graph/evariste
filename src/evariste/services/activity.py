@@ -1,11 +1,4 @@
-"""Live "where the agent is working" bus.
-
-One Fly machine, one process. The dashboard chat edits a checkout
-on that machine; each ``read_file`` / ``write_file`` publishes an
-event. The graph page holds a WebSocket and paints the matching
-nodes. A second worker process would not see these events — the
-bus is in-memory on purpose, same shape as the runtime ring.
-"""
+"""Live "where the agent is working" bus."""
 from __future__ import annotations
 
 import asyncio
@@ -25,12 +18,7 @@ class ActivityBus:
         self._loop: Optional[asyncio.AbstractEventLoop] = None
 
     def bind_loop(self, loop: asyncio.AbstractEventLoop) -> None:
-        """Remember the loop the sockets live on.
-
-        Tool execution runs in a worker thread (``asyncio.to_thread``).
-        ``publish`` hops back onto this loop so ``Queue.put_nowait``
-        is legal.
-        """
+        """Remember the loop the sockets live on."""
         self._loop = loop
 
     def subscribe(self, tenant_id: str, project_id: str) -> asyncio.Queue:
@@ -76,12 +64,7 @@ BUS = ActivityBus()
 
 
 class GraphWatch:
-    """Tell every open MCP socket that this tenant has a new snapshot.
-
-    Keyed by tenant, not project: Cursor's MCP connection has no
-    project id. The dashboard still gets a ``type: graph`` event on
-    :data:`BUS` so the canvas refetches.
-    """
+    """Tell every open MCP socket that this tenant has a new snapshot."""
 
     def __init__(self) -> None:
         self._lock = threading.Lock()
@@ -133,8 +116,7 @@ def notify_snapshot(
     edges: int = 0,
     stream: Optional[str] = None,
 ) -> None:
-    """Hot-swap MCP connections on the same stream and refresh the
-    dashboard graph."""
+    """Hot-swap MCP connections on the same stream and refresh the dashboard graph."""
     if stream is None and project_id:
         stream = project_stream(project_id)
     GRAPH_WATCH.publish(tenant_id, version, stream)
@@ -166,19 +148,7 @@ def nodes_for_path(
     rel_path: str,
     repos: Optional[List[Tuple[str, str]]] = None,
 ) -> List[str]:
-    """Node ids whose ``file`` is the path the agent just touched.
-
-    Graph files are absolute (the path at scan time, often a temp
-    clone that is gone). The checkout path is relative. A suffix match
-    joins them without requiring the two trees to share a prefix.
-
-    ``files`` rows are ``(node_id, file)`` or ``(node_id, file, repo)``.
-    ``repos`` is the checkout's ``(repo name, folder name)`` pairs. With
-    several repos the first path segment is the folder, so it picks the
-    repo and is dropped before matching; with one repo the whole path is
-    inside it. Either way only that repo's nodes can light, so two repos
-    with the same ``src/index.ts`` don't light each other.
-    """
+    """Node ids whose ``file`` is the path the agent just touched."""
     needle = rel_path.replace("\\", "/")
     while needle.startswith("./"):
         needle = needle[2:]

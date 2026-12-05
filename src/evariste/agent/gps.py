@@ -1,12 +1,4 @@
-"""One GPS instruction. The map runs locally; the customer LLM follows it.
-
-Scan, detector labels, and ``recall(prompt)`` are CPU on the graph.
-They do not call Anthropic. This module is the single paragraph every
-surface repeats so Cursor, Claude Code, brief, and the recall card
-cannot drift into a 20-tool scavenger hunt.
-
-Do not put NER or a customer API key on this path.
-"""
+"""One GPS instruction."""
 from __future__ import annotations
 
 GPS_MOVE = "recall"

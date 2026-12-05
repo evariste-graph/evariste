@@ -21,22 +21,14 @@ def valid_branch(name: str) -> str:
 
 
 class AskMessage(BaseModel):
-    """Single chat turn — ``role`` + ``content`` only.
-
-    Shape-compatible with the ``messages`` field of
-    :class:`.agent_gateway.AgentTurnRequest` so the proxy below is
-    a one-line splat. We intentionally don't support ``tool_calls``
-    on the frontend yet — that's a v2.
-    """
+    """Single chat turn — ``role`` + ``content`` only."""
 
     role: Literal["system", "user", "assistant"]
     content: str
 
 
 class Attachment(BaseModel):
-    """A file joined to the turn, from exactly one source: the checkout
-    (``path``, read on the server), an upload (``file_id`` from
-    ``POST /user/projects/{id}/files``), or inline text (``content``)."""
+    """A file joined to the turn, from exactly one source: the checkout (``path``, read on the server), an upload."""
 
     name: str = Field(..., min_length=1, max_length=300)
     path: Optional[str] = Field(default=None, max_length=1000)

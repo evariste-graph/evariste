@@ -1,12 +1,4 @@
-"""The data a project's previews and chat work against, in plain words.
-
-Each service's database variables are read (host and database name, never
-the password) and sorted into production, test, local or generated. The
-team describes what it wants in a sentence or two (``brief``); Évariste
-reads it into a ``plan``: which database counts as what, how test accounts
-work, and whether a migration on production needs asking first. The chat's
-system prompt carries the plan, so the agent follows it.
-"""
+"""The data a project's previews and chat work against, in plain words."""
 from __future__ import annotations
 
 import json
@@ -34,8 +26,7 @@ def is_db_key(name: str) -> bool:
 
 
 def parse_connection(value: str) -> Optional[Dict[str, str]]:
-    """``{engine, host, database}`` from a URL or an ADO.NET string; None
-    when the value is not a connection. Credentials are dropped."""
+    """``{engine, host, database}`` from a URL or an ADO.NET string; None when the value is not a connection."""
     v = (value or "").strip().strip('"').strip("'")
     if not v:
         return None
@@ -79,11 +70,7 @@ def guess_kind(var: str, conn: Dict[str, str]) -> str:
 
 
 def detect_sources(store: Any, tenant_id: str, project_id: str) -> List[Dict[str, Any]]:
-    """Every database a service points at: sealed secrets and named connections.
-
-    Host and database name only — never a password. Generated SQLite is omitted;
-    named connections are the source of truth for instances.
-    """
+    """Every database a service points at: sealed secrets and named connections."""
     from evariste.services.environment import build_view, reveal_project_vars
 
     view = build_view(store, tenant_id, project_id)
@@ -155,11 +142,7 @@ def apply_plan(sources: List[Dict[str, Any]], plan: Dict[str, Any]) -> List[Dict
 
 
 def sources_for_view(sources: List[Dict[str, Any]], plan: Dict[str, Any]) -> List[Dict[str, Any]]:
-    """Detected sources with the brief applied, plus names the brief invented.
-
-    Save and apply must change what the panel shows even when the named
-    databases are not yet in Secrets — the brief itself is enough to list them.
-    """
+    """Detected sources with the brief applied, plus names the brief invented."""
     applied = apply_plan(sources, plan)
     hit = set()
     for s in applied:

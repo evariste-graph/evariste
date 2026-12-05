@@ -1,5 +1,4 @@
-"""``POST /user/projects/{id}/files``: keep a file from the user's computer
-for a chat turn. The body is the file's raw bytes; ``?name=`` is its name."""
+"""``POST /user/projects/{id}/files``: keep a file from the user's computer for a chat turn."""
 
 from __future__ import annotations
 

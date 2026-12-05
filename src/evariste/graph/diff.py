@@ -1,9 +1,4 @@
-"""What changed in the code between a project's consecutive scans.
-
-Diffs two graphs by node id: endpoints and symbols that appeared,
-disappeared, or whose signature changed. Modules and globals are
-ignored; they move with the files and add noise.
-"""
+"""What changed in the code between a project's consecutive scans."""
 from __future__ import annotations
 
 from collections import OrderedDict

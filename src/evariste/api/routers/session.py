@@ -1,25 +1,4 @@
-"""Session surface: signup / login / logout / register / me / patch_me.
-
-All session-shaped endpoints — the ones that mint JWTs or read the
-tenant profile — are grouped here because they share
-``_mint_session`` and ``_profile_response`` adapters.
-
-Status note (Oct 2026):
------------------------
-``/signup``, ``/login``, and ``/register`` are the pre-session auth
-path. Auth is now the DB manager for users; new sign-ups go
-through the Auth frontend widget, and ``/me`` is reached via a
-session JWT (not a self-issued HS256). The three legacy endpoints
-stay routed:
-
-* Gated by ``EVARISTE_PUBLIC_SIGNUP=1`` — off by default. Flipping
-  the env var back on is the escape hatch for an on-prem user who
-  doesn't want to run Auth.
-* Still tested so the HS256 code path can't rot.
-* Will be flipped to ``410 Gone`` once the Auth migration is
-  verified end-to-end in prod. The current state is the belt-and-
-  braces interim.
-"""
+"""Session surface: signup / login / logout / register / me / patch_me."""
 
 from __future__ import annotations
 
@@ -41,9 +20,7 @@ from evariste.schemas.api import (
 )
 from evariste.api.utils import _hash_ip, _mint_session, _profile_response, _registration_enabled
 
-# Module-level router with full ``/user`` prefix so Évariste's
-# static scanner captures each endpoint as ``<METHOD> /user/<path>``
-# without needing cross-file prefix propagation.
+# Module-level router with full ``/user`` prefix so Évariste's static scanner captures each endpoint as.
 router = APIRouter(prefix="/user", tags=["user"])
 
 
@@ -53,13 +30,7 @@ def signup(
     request: Request,
     store: Store = Depends(_get_store),
 ) -> SessionResponse:
-    """Create a tenant + user in one shot and return a JWT.
-
-    Gated by ``EVARISTE_PUBLIC_SIGNUP=1``. The request body is
-    the :class:`UserCreate` SQLModel so pydantic enforces field
-    constraints (min/max lengths) at the FastAPI layer — no
-    duplicate schema here.
-    """
+    """Create a tenant + user in one shot and return a JWT."""
     if not _registration_enabled():
         raise HTTPException(
             status_code=404,
@@ -100,13 +71,7 @@ def login(
     request: Request,
     store: Store = Depends(_get_store),
 ) -> SessionResponse:
-    """Validate credentials and mint a JWT.
-
-    Returns 401 for *any* failure — no "email not found" vs
-    "wrong password" leak — and always does the PBKDF2 pass even
-    when the email is unknown, so timing can't distinguish the
-    two (OWASP's standard "dummy hash" trick).
-    """
+    """Validate credentials and mint a JWT."""
     user = store.users.find_by_email(body.email.strip())
     dummy_hash = (
         "pbkdf2$sha256$600000$AAAAAAAAAAAAAAAAAAAAAA$"
@@ -136,12 +101,7 @@ def logout(
     auth: Tuple[Tenant, Optional[str]] = Depends(_user_dep),
     store: Store = Depends(_get_store),
 ) -> dict:
-    """Server-side logout is advisory — JWTs are stateless so the
-    frontend must discard the token too. We record the audit event
-    so the dashboard can show "signed out on Oct 2
-    09:14"; a full session-revocation flow would need a token-id
-    blocklist (defer until we actually need it).
-    """
+    """Server-side logout is advisory — JWTs are stateless so the frontend must discard the token too."""
     tenant, user_id = auth
     store.audit.record(
         tenant_id=tenant.id, user_id=user_id, event="user.logout",

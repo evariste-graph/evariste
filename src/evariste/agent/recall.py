@@ -1,31 +1,4 @@
-"""Procedural loop on the code graph — not a second memory product.
-
-Memorable records how an agent stumbled, then embeds the prompt.
-Évariste already has the program as a typed graph. This module is
-the missing *loop* around that graph:
-
-* :func:`recall` — ``seek`` plus a boost for ``verified`` stamps, so
-  a Cursor hook can inject a compact card before the agent plans.
-  No WebSocket, no embedding Worker. The hook shells out to
-  ``evariste recall --hook``.
-* :func:`stamp_verified` — after a green ask (or ``evariste stamp``),
-  write ``verified`` annotations on the nodes that changed. Notes
-  hold the prompt / verify command. Persistence is the caller's job
-  (SQLite on ask, ``.evariste/memory.json`` locally).
-* :func:`install_loop` — one command writes MCP (existing), a
-  ``beforeSubmitPrompt`` hook, ``AGENTS.md``, ``CLAUDE.md``, and
-  repo-root ``.mcp.json`` (Claude Code). The GPS paragraph is
-  :mod:`evariste.agent.gps` — one text, every surface.
-* :func:`grep_walk_cost` / :func:`graph_walk_cost` — scripted eval:
-  file reads vs one seek, same fixture, numbers you can publish.
-
-Consent: local stamps default **on**. ``evariste disable`` is the
-opt-out. A dashboard ask is explicit user action and always stamps.
-The Cursor hook also stamps recalled ids when the prompt names a
-test command, so memory fills without a separate ``enable`` ritual.
-
-There is no procedure store, no Cloudflare extract, no second graph.
-"""
+"""Procedural loop on the code graph — not a second memory product."""
 from __future__ import annotations
 
 import json
@@ -83,13 +56,7 @@ def stamp_verified(
     notes: str = "",
     graph: Optional[Graph] = None,
 ) -> List[Annotation]:
-    """Build ``verified`` annotations for ids that exist (if a graph is given).
-
-    Does not write disk or SQLite — the ask route and the CLI stamp
-    command each persist through their own store. Duplicate ids collapse.
-    Empty / unknown ids are skipped so a stale ``touched[]`` cannot
-    insert dangling rows.
-    """
+    """Build ``verified`` annotations for ids that exist (if a graph is given)."""
     text = (notes or "").strip()
     if len(text) > NOTES_CAP:
         text = text[:NOTES_CAP]
@@ -185,13 +152,7 @@ def recall(
     store: Optional[Any] = None,
     record_episode: bool = False,
 ) -> Dict[str, Any]:
-    """Seek the graph, then float ``verified`` hits to the top.
-
-    ``root`` is scanned with :func:`scan_cached` when ``graph`` is omitted
-    so a Cursor hook does not open a hosted WebSocket inside a 5–8 s
-    timeout. Local stamps from ``.evariste/memory.json`` merge into the
-    annotation index seek already reads.
-    """
+    """Seek the graph, then float ``verified`` hits to the top."""
     from evariste.core.telemetry import span
     from evariste.mcp.context import Context
     from evariste.mcp.tools.search import tool_search_symbols
@@ -416,9 +377,7 @@ def recall(
     }
 
 
-# What a request quotes, names in code shape, or says in three words is
-# matched against code bodies: a UI string or a variable is the likeliest
-# place, and no symbol name carries it.
+# What a request quotes, names in code shape, or says in three words is matched against code bodies: a UI.
 _QUOTED_RE = re.compile(r"[\"'`“”‘’]([^\"'`“”‘’\n]{3,80})[\"'`“”‘’]")
 _CODE_WORD_RE = re.compile(
     r"[A-Za-z_$][\w$]*(?:\??\.[A-Za-z_$][\w$]*)+"   # state?.repos, api.get
@@ -449,9 +408,7 @@ def _text_patterns(query: str) -> Dict[str, List[str]]:
 
 def _text_hits(graph: Graph, query: str, notes: Dict[str, str], *,
                with_tests: bool = False) -> Dict[str, Dict[str, Any]]:
-    """``{node_id: {"score", "why"}}`` for the functions, classes and routes
-    whose body or note holds a quoted string, a code word or a three-word
-    phrase of the request. Each line goes to its innermost node."""
+    """``{node_id: {"score", "why"}}`` for the functions, classes and routes whose body or note holds a quoted string, a."""
     from evariste.graph.annotations import is_test_file
 
     pats = _text_patterns(query)
@@ -471,30 +428,16 @@ def _text_hits(graph: Graph, query: str, notes: Dict[str, str], *,
         row["why"].append(pat)
         row["score"] = min(TEXT_SCORE_CAP, row["score"] + TEXT_SCORE[kind])
 
+    all_pats = [(k, p) for k in ("quoted", "code", "words") for p in pats[k]]
     for path, nodes in by_file.items():
-        # Fast path (A3): if scan-time string/UI literals were indexed on
-        # this file's nodes, match against them directly without reading
-        # raw source files from disk.
-        has_indexed_literals = any(n.literals is not None for n in nodes)
-        if has_indexed_literals:
+        if any(n.literals is not None for n in nodes):
             for node in nodes:
-                lits = node.literals or []
-                if not lits:
-                    continue
-                for lit in lits:
+                for lit in node.literals or ():
                     low = lit.lower()
-                    for p in pats["quoted"]:
-                        if p in low:
-                            credit(node.id, "quoted", p)
-                    for p in pats["code"]:
-                        if p in lit:
-                            credit(node.id, "code", p)
-                    for p in pats["words"]:
-                        if p in low:
-                            credit(node.id, "words", p)
-            # If code identifiers weren't in literals, also check signatures/labels
-            if pats["code"]:
-                for node in nodes:
+                    for kind, p in all_pats:
+                        if (p in lit) if kind == "code" else (p in low):
+                            credit(node.id, kind, p)
+                if pats["code"]:
                     hay = f"{node.label} {node.signature or ''}"
                     for p in pats["code"]:
                         if p in hay:
@@ -505,19 +448,15 @@ def _text_hits(graph: Graph, query: str, notes: Dict[str, str], *,
         if not text:
             continue
         lower = text.lower()
-        found = ([("quoted", p) for p in pats["quoted"] if p in lower]
-                 + [("code", p) for p in pats["code"] if p in text]
-                 + [("words", p) for p in pats["words"] if p in lower])
+        found = [(k, p) for k, p in all_pats if ((p in text) if k == "code" else (p in lower))]
         if not found:
             continue
-        lines = text.splitlines()
         nodes.sort(key=lambda n: (n.end_line or n.line) - n.line)
-        for i, line in enumerate(lines, start=1):
+        for i, line in enumerate(text.splitlines(), start=1):
             low = line.lower()
             for kind, pat in found:
                 if (pat in line) if kind == "code" else (pat in low):
-                    owner = next((n for n in nodes if n.line <= i <= (n.end_line or n.line)), None)
-                    if owner is not None:
+                    if owner := next((n for n in nodes if n.line <= i <= (n.end_line or n.line)), None):
                         credit(owner.id, kind, pat)
     flat = [p for k in ("quoted", "code") for p in pats[k]] + pats["words"]
     for node_id, note in notes.items():
@@ -554,9 +493,7 @@ def _attach_plan(graph: Graph, root: str, steps: List[Dict[str, Any]],
             step["edges"] = edge_notes[step["id"]][:2]
 
 
-# Where a PM says a feature should show up. In a multi-repo graph these
-# words pick repos; as search words they match noise ("app" is in every
-# ``app.api…`` id, "phone" pulls in phone verification).
+# Where a PM says a feature should show up.
 _PLATFORM_WORDS = [
     (re.compile(r"\b(?:phone|mobile|iphone|android|ios)\s+apps?\b", re.I), "mobile"),
     (re.compile(r"\b(?:mobile|iphone|android|ios)\b", re.I), "mobile"),
@@ -581,14 +518,12 @@ def _split_platforms(query: str):
 
 
 def _singular(text: str) -> str:
-    """``documents`` → ``document``: code names the entity in the singular,
-    and a singular query word still prefix-matches the plural."""
+    """``documents`` → ``document``: code names the entity in the singular, and a singular query word still prefix-matches."""
     return re.sub(r"\b([A-Za-z]{4,}?)s\b", r"\1", text)
 
 
 def _repo_of(graph: Graph, node_id: str, root: str = "") -> str:
-    """Repo tag, else the top folder under ``root`` (an untagged scan of
-    a folder holding several checkouts)."""
+    """Repo tag, else the top folder under ``root`` (an untagged scan of a folder holding several checkouts)."""
     import os
 
     node = graph.nodes.get(node_id)
@@ -633,15 +568,7 @@ def change_map(graph: Graph, hits: List[Dict[str, Any]], notes: Dict[str, str], 
                max_routes: int = 3, max_per_hop: int = 3,
                max_route_calls: int = 4,
                diffusion_mass: Optional[Dict[str, float]] = None) -> Dict[str, Any]:
-    """Every place a request touches, walked from the matched routes.
-
-    route → the functions it calls → the models and schemas they use →
-    each frontend function that fetches the route → the components that
-    use it. Helpers called from everywhere (auth deps, settings) are
-    skipped: they never carry the feature. A few other routes of the
-    same router are listed as neighbours, since a new route goes next
-    to them.
-    """
+    """Every place a request touches, walked from the matched routes."""
     from evariste.graph.annotations import is_test_file
 
     out_calls, in_calls, in_http, out_http = graph.adjacency()
@@ -688,8 +615,7 @@ def change_map(graph: Graph, hits: List[Dict[str, Any]], notes: Dict[str, str], 
             data_classes.setdefault((repo_of(node.id), node.label), node.id)
 
     def data_named_in(text: str, repo: str) -> List[str]:
-        """Model / schema classes a signature or body names. A query on a
-        model (``select(LegalDocument)``) is no call edge, but it is data."""
+        """Model / schema classes a signature or body names."""
         found: List[str] = []
         for name in dict.fromkeys(re.findall(r"\b[A-Z][A-Za-z0-9_]+\b", text)):
             cid = data_classes.get((repo, name))
@@ -760,9 +686,7 @@ def change_map(graph: Graph, hits: List[Dict[str, Any]], notes: Dict[str, str], 
             line += f"; tests: {', '.join(tests)}"
         implications.append(line)
 
-    # A matched place that is not a route — a component, a hook, a helper —
-    # brings what it touches: who renders or calls it, the client function
-    # it goes through, and the route that one fetches.
+    # A matched place that is not a route — a component, a hook, a helper — brings what it touches: who renders.
     def walk_match(hid: str) -> None:
         if not add(hid, "match"):
             return
@@ -776,10 +700,7 @@ def change_map(graph: Graph, hits: List[Dict[str, Any]], notes: Dict[str, str], 
         for route in out_http.get(hid, [])[:max_per_hop]:
             add(route, "route it fetches")
 
-    # Places in the order they are likely. When most hits are one router's
-    # routes, the request is about that router and its leading routes walk
-    # first; otherwise each hit expands where it ranks. Past MAX_STEPS a
-    # hit keeps its own line.
+    # Places in the order they are likely.
     top = max((int(h.get("score") or 0) for h in hits), default=0)
     in_router = sum(1 for h in hits if h.get("kind") == "endpoint"
                     and getattr(graph.nodes.get(str(h.get("id"))), "parent", None) == parent)
@@ -859,8 +780,7 @@ def _node_source(graph: Graph, node_id: str) -> str:
 
 
 def _client_types(graph: Graph, root: str, fetcher_id: str) -> List[Dict[str, Any]]:
-    """The TypeScript types a fetch hook names (``api.get<LegalDocument[]>``),
-    found by their ``export type`` / ``interface`` in the same app."""
+    """The TypeScript types a fetch hook names (``api.get<LegalDocument[]>``), found by their ``export type`` /."""
     import os
 
     node = graph.nodes[fetcher_id]
@@ -899,13 +819,7 @@ def _client_types(graph: Graph, root: str, fetcher_id: str) -> List[Dict[str, An
 
 def _code_for(graph: Graph, steps: List[Dict[str, Any]],
               extra: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
-    """Source for the central places, smallest first, in budget.
-
-    Short symbols (<= 15 lines) are emitted verbatim (``mode="full"``).
-    Larger symbols (up to 160 lines) are AST-compressed to skeletons
-    (``mode="skeleton"``) so the card covers more places in fewer tokens;
-    the agent only fetches ``excerpt(id=..., full=true)`` on symbols it edits.
-    """
+    """Source for the central places, smallest first, in budget."""
     from evariste.graph.skeleton import compress_skeleton, source_hash
 
     skeleton_max_lines = max(CODE_MAX_LINES, 160)
@@ -967,8 +881,7 @@ def _code_for(graph: Graph, steps: List[Dict[str, Any]],
 
 
 def _is_collection_read(route: Optional[str], resource: str) -> bool:
-    """In router ``documents``: ``GET /families/{id}/documents`` yes;
-    ``GET /documents/{id}`` and ``GET /documents/{id}/file`` no."""
+    """In router ``documents``: ``GET /families/{id}/documents`` yes; ``GET /documents/{id}`` and ``GET."""
     if not route or not route.upper().startswith("GET "):
         return False
     last = route.split(" ", 1)[-1].rstrip("/").rsplit("/", 1)[-1].lower()
@@ -999,14 +912,7 @@ CARD_BUDGET = 8000
 def format_recall_card(payload: Dict[str, Any], *, max_hits: int = 5,
                        budget: int = CARD_BUDGET,
                        shown_out: Optional[List[Dict[str, Any]]] = None) -> str:
-    """The change map as text: one line per place, exact range, notes,
-    cost and what it can break; current code (or AST skeletons for larger
-    symbols) while the budget lasts.
-
-    When ``shown_out`` is provided, appends one receipt dict per emitted code
-    block so callers can seed :attr:`Context.shown_excerpts` and prevent the
-    model from re-excerpting unchanged code already in the prompt.
-    """
+    """The change map as text: one line per place, exact range, notes, cost and what it can break; current code (or AST."""
     hits = list(payload.get("hits") or [])
     steps = list(payload.get("map") or [])
     if not hits and not steps:
@@ -1113,11 +1019,7 @@ def format_recall_card(payload: Dict[str, Any], *, max_hits: int = 5,
 
 
 def hook_response(stdin_text: str, *, root: Optional[Union[str, Path]] = None) -> Dict[str, Any]:
-    """Parse a Cursor hook payload, recall, return fail-open JSON.
-
-    ``beforeSubmitPrompt`` gets the user text; unknown shapes still
-    ``allow`` so a schema drift cannot block the agent.
-    """
+    """Parse a Cursor hook payload, recall, return fail-open JSON."""
     prompt = _prompt_from_hook(stdin_text)
     if not prompt:
         return {"permission": "allow"}
@@ -1138,12 +1040,7 @@ def maybe_stamp_from_prompt(
     *,
     root: Optional[Union[str, Path]] = None,
 ) -> int:
-    """If the prompt names a test command, persist recalled ids as memory.
-
-    This is how the map fills without ``evariste enable``. Opt out with
-    ``evariste disable``. Ids come from recall (already on the graph);
-    notes are the matched command, not the whole prompt.
-    """
+    """If the prompt names a test command, persist recalled ids as memory."""
     if not memory_write_enabled():
         return 0
     match = _TEST_CMD.search(prompt or "")
@@ -1171,14 +1068,7 @@ def install_loop(
     mcp_command: Optional[str] = None,
     mcp_entry: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, str]:
-    """Write the recall hook, AGENTS.md, CLAUDE.md, and ``.mcp.json``.
-
-    ``evariste start`` calls :func:`evariste.cli.commands.install.cmd_add_to_workspace` first,
-    then this. Absolute ``evariste_bin`` so Cursor's hook PATH cannot
-    miss the CLI. Merges existing ``hooks.json`` (keeps dogfood).
-    Claude Code has no hook — ``CLAUDE.md`` + repo ``.mcp.json`` are
-    the GPS it actually reads.
-    """
+    """Write the recall hook, AGENTS.md, CLAUDE.md, and ``.mcp.json``."""
     root = Path(repo)
     cursor_dir = root / ".cursor"
     hooks_dir = cursor_dir / "hooks"
@@ -1277,11 +1167,7 @@ def write_mcp_json(
     name: str = "evariste",
     entry: Optional[Dict[str, Any]] = None,
 ) -> Path:
-    """Merge ``mcpServers[name]`` into a Cursor or Claude Code MCP file.
-
-    ``command`` writes a stdio server; ``entry`` (a hosted ``url`` +
-    ``headers``) replaces it whole.
-    """
+    """Merge ``mcpServers[name]`` into a Cursor or Claude Code MCP file."""
     existing: Dict[str, Any] = {}
     if path.is_file():
         try:
@@ -1330,11 +1216,7 @@ def _write_marked_section(path: Path, section: str) -> None:
 
 
 def grep_walk_cost(root: Union[str, Path], needle: str) -> int:
-    """How many ``*.py`` files a cold agent opens until ``needle`` appears.
-
-    Sorted walk so the number is deterministic. Skips typical junk dirs.
-    This is the publishable “without memory” baseline: one Read per file.
-    """
+    """How many ``*.py`` files a cold agent opens until ``needle`` appears."""
     base = Path(root)
     reads = 0
     skip = {".venv", "node_modules", "__pycache__", ".git", "dist", "build"}
@@ -1358,11 +1240,7 @@ def graph_walk_cost(
     *,
     stamps: Optional[Sequence[Annotation]] = None,
 ) -> int:
-    """Tool calls for a greedy graph agent: 1 on a seek hit, 999 on a miss.
-
-    Callers compare this to :func:`grep_walk_cost` on the same fixture.
-    No LLM, so the number reproduces.
-    """
+    """Tool calls for a greedy graph agent: 1 on a seek hit, 999 on a miss."""
     card = recall(query, graph=graph, stamps=stamps or [], limit=8)
     ids = {str(h.get("id")) for h in card["hits"]}
     return 1 if target_id in ids else 999

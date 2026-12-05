@@ -1,5 +1,4 @@
-"""Pieces of a dashboard ask turn: LLM key choice, graph context, landing the
-edits, hosted billing, savings and live progress events."""
+"""Pieces of a dashboard ask turn: LLM key choice, graph context, landing the edits, hosted billing, savings and live."""
 
 from __future__ import annotations
 
@@ -89,8 +88,7 @@ class AskContext:
 
 
 def load_context(store: Store, tenant_id: str, project_id: str, project: Any) -> AskContext:
-    """The project's graph (the self-scan for the example project, else its
-    latest snapshot), its memory, and a text summary for the system prompt."""
+    """The project's graph (the self-scan for the example project, else its latest snapshot), its memory, and a text."""
     from evariste.services.example_project import resolve_view
     from evariste.services.project_graph import (
         example_stamp_root, filter_and_shape, memory_for_view, project_snapshot,
@@ -138,9 +136,7 @@ class TurnPlan:
 
 def plan_turn(ctx: AskContext, request: str, provider: str, chosen: str, *,
               auto_model: bool, available: Sequence[str] = ()) -> TurnPlan:
-    """Ask the graph first: the budgeted change map for the system prompt and,
-    with ``auto_model``, the model its local cost score picks. No model call;
-    a failure leaves the turn on ``chosen`` with no card."""
+    """Ask the graph first: the budgeted change map for the system prompt and, with ``auto_model``, the model its local."""
     plan = TurnPlan(model=chosen)
     if ctx.graph is None or not request.strip():
         return plan
@@ -169,8 +165,7 @@ def plan_turn(ctx: AskContext, request: str, provider: str, chosen: str, *,
 
 def system_prompt(summary: str, branch: Optional[str], mode: str = "agent",
                   change_map: str = "") -> str:
-    """Project brief, the checkout rules when the turn has a checkout (no
-    write rules in a read-only mode), then the mode's rules."""
+    """Project brief, the checkout rules when the turn has a checkout (no write rules in a read-only mode), then the mode's."""
     from evariste.agent.gps import GPS_MAPPED_RULE, GPS_RULE
 
     read_only = mode in READ_ONLY_MODES
@@ -205,9 +200,7 @@ def system_prompt(summary: str, branch: Optional[str], mode: str = "agent",
 def with_attachments(messages: Sequence[AskMessage], attachments: Sequence[Attachment],
                      session: Any, store: Optional[Store] = None,
                      tenant_id: Optional[str] = None) -> Tuple[List[AskMessage], List["Media"]]:
-    """The turn's messages with the joined text files appended to the last
-    one, and the uploaded images and PDFs that go to the model beside it.
-    Checkout files are read now, on the branch the turn runs on."""
+    """The turn's messages with the joined text files appended to the last one, and the uploaded images and PDFs that go to."""
     out = list(messages)
     if not attachments:
         return out, []
@@ -257,9 +250,7 @@ def graph_tool_names() -> frozenset:
 
 
 class Lighter:
-    """Publish what the agent is touching so the map lights it: a file it
-    reads or edits lights that file's nodes, a graph tool lights the
-    symbol it was asked about."""
+    """Publish what the agent is touching so the map lights it: a file it reads or edits lights that file's nodes, a graph."""
 
     def __init__(self, session: Any, tenant_id: str, project_id: str, ctx: AskContext) -> None:
         self._session, self._ctx = session, ctx
@@ -299,10 +290,7 @@ class Lighter:
 
 def file_tool_runner(session: Any, tenant_id: str, project_id: str, ctx: AskContext,
                      read_only: bool = False) -> Optional[Callable[[str, Dict[str, Any]], Any]]:
-    """Run the model's file tools in the checkout, lighting each touched file's
-    nodes on the project socket; a graph tool lights the symbol it names and
-    falls through. None when the turn has no checkout; a read-only turn's
-    writes are refused."""
+    """Run the model's file tools in the checkout, lighting each touched file's nodes on the project socket; a graph tool."""
     if session is None:
         return None
     from evariste.services.apply_session import FILE_TOOL_NAMES, exec_apply_tool
@@ -443,9 +431,7 @@ def _finish_land_rescan(
 
 def land_changes(session: Any, store: Store, tenant_id: str, project_id: str,
                  ctx: AskContext, messages: Sequence[Any]) -> Landed:
-    """After a turn: commit immediately and return so `/ask` answers without
-    waiting on the rescan. Persistent workspaces rescan incrementally in a
-    background thread; ephemeral test sessions finish inline."""
+    """After a turn: commit immediately and return so `/ask` answers without waiting on the rescan."""
     landed = Landed(version=ctx.version)
     if session is None:
         return landed
@@ -502,9 +488,7 @@ def land_changes(session: Any, store: Store, tenant_id: str, project_id: str,
 def _stamp_verified(store: Store, tenant_id: str, project_id: str, session: Any,
                     node_ids: List[str], note: str, *, version: Optional[str],
                     graph: Optional[Graph]) -> int:
-    """Verified stamps on the landed nodes, in the snapshot and in each repo
-    of the checkout, so CLI recall sees dashboard memory without ``enable``.
-    Returns how many stamps were saved."""
+    """Verified stamps on the landed nodes, in the snapshot and in each repo of the checkout, so CLI recall sees dashboard."""
     if not version:
         return 0
     try:
@@ -526,8 +510,7 @@ def _stamp_verified(store: Store, tenant_id: str, project_id: str, session: Any,
 
 
 def usd_saved(model: str, once: int, resent: int) -> Optional[float]:
-    """The spared tokens at ``model``'s input price: the first read written to
-    the cache, each re-send read from it. None for a model with no price."""
+    """The spared tokens at ``model``'s input price: the first read written to the cache, each re-send read from it."""
     from evariste.services.pricing import CACHE_READ_RATE, CACHE_WRITE_RATE, price_for
 
     pair = price_for(model)
@@ -540,9 +523,7 @@ def record_turn(store: Store, tenant_id: str, user_id: Optional[str], project_id
                 body: AskRequest, tool_log: List[dict], usage_log: List[dict],
                 graph: Optional[Graph], landed: Landed, tool_rounds: int,
                 estimate: bool = False) -> Dict[str, Any]:
-    """Credit the tokens and time the graph saved, log the turn and audit it.
-    ``estimate``: the provider gave no per-request token counts (Cursor).
-    Returns the savings."""
+    """Credit the tokens and time the graph saved, log the turn and audit it."""
     from evariste.analysis.savings import credit_turn
 
     saved = credit_turn(tool_log, graph, usage_log, estimate=estimate)
@@ -628,13 +609,7 @@ def bill_hosted_turn(
 
 
 class LiveTurn:
-    """Relay a turn to the project socket as ``type: chat`` events.
-
-    Token deltas are joined into about a frame of text. Larger pieces
-    would arrive as a jump; holding them longer would leave a pause.
-    The chat paints one frame at a time and spreads a real burst over
-    the next few frames.
-    """
+    """Relay a turn to the project socket as ``type: chat`` events."""
 
     FLUSH_CHARS = 6
     FLUSH_S = 0.015
@@ -701,11 +676,7 @@ class LiveTurn:
 
 
 def summarize_for_llm(project_name: str, g: ProjectGraph) -> str:
-    """Compact text block describing the project graph.
-
-    Hand-written (vs. json.dumps) so it fits the LLM's "I see
-    structure" prior. 300-500 tokens for a typical project.
-    """
+    """Compact text block describing the project graph."""
     lines: List[str] = []
     lines.append(f"Project: {project_name}")
     lines.append(f"Snapshot version: {g.version or '(none yet)'}")

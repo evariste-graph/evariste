@@ -1,65 +1,11 @@
-"""
-Tree-sitter–based JavaScript / TypeScript / JSX / TSX scanner.
-
-Emits the same :class:`Node` / :class:`Edge` shapes that
-:mod:`evariste.scanner.engine`'s Python ``_Visitor`` produces, so every downstream
-tool (``dust``, ``seek``, ``inspect``, ``links``, ``impact``, ``excerpt``,
-the petit-poucet annotation pipeline, the dashboard) keeps working
-without changes.
-
-Why a separate module
-=====================
-The Python AST walker in :mod:`evariste.scanner.engine` is ~1700 LOC tightly
-coupled to the ``ast`` standard library. Mixing tree-sitter walks into
-that file would double its size and entangle the two parsers' lifecycle
-(grammar pointers, parser instances). Keeping JS/TS in its own module
-lets us:
-
-* import ``tree_sitter`` lazily (Python-only repos pay nothing),
-* keep the language-specific query strings next to the visitor that
-  consumes them (no cross-file coupling), and
-* swap the parser later (e.g. to ``oxc-parser`` or a TS server) without
-  touching the Python side.
-
-Coverage
-========
-v0 (this module) emits:
-
-* one ``module`` node per file (id = ``a.b.Component`` from a relative
-  path ``src/components/Button.tsx`` rooted at the scan root),
-* ``class`` nodes for ``class``/``class expression``,
-* ``function`` nodes for ``function`` declarations, ``method``
-  definitions, and arrow / function expressions assigned to a
-  ``const``/``let``/``var`` binding,
-* ``contains`` edges parent→child for every named function/class,
-* ``call`` edges for every call expression and JSX render
-  (``<Foo .../>`` is a call from the enclosing function to ``Foo``),
-* ``endpoint`` nodes when a function is registered via Express's
-  ``app.get('/path', handler)`` / ``router.post(...)`` patterns.
-
-Out of scope for v0 (deliberate; trivial follow-ups):
-
-* import resolution → call targets stay as bare identifiers when they
-  refer to imported symbols (matches Python visitor behaviour for
-  unresolved names),
-* React hook-rules / dep-array detectors (those land as petit-poucet
-  annotations, not core graph features),
-* TS generics in signatures (we capture the textual signature, no
-  type-graph yet).
-
-The trade-off is the same one the Python visitor makes: emit a useful
-*structural* graph, leave deep semantic analysis to follow-up
-detectors that read the graph.
-"""
+"""Tree-sitter–based JavaScript / TypeScript / JSX / TSX scanner."""
 from __future__ import annotations
 
 import re
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
-# Local import so a Python-only install of evariste doesn't pay the
-# tree-sitter import cost. Failures here surface as a clean message
-# from :func:`scan_file` rather than ImportError at module load.
+# Local import so a Python-only install of evariste doesn't pay the tree-sitter import cost.
 try:                                                                   # pragma: no cover - import path
     from tree_sitter import Language, Node as TSNode, Parser
     import tree_sitter_javascript
@@ -71,15 +17,10 @@ except Exception as e:                                                 # pragma:
     _IMPORT_ERROR = f"{type(e).__name__}: {e}"
 
 from evariste.graph.model import Edge, Graph, Node
+from evariste.scanner.languages._common import TypedScopeVisitor, resolve_typed_pending
 
 
-# --------------------------------------------------------------------------- #
-# Parser cache                                                                #
-# --------------------------------------------------------------------------- #
-# tree-sitter ``Parser`` instances are cheap but not free (they wrap the
-# C parser state); we keep one per language so a multi-file scan reuses
-# the same parser. Languages themselves are immutable PyCapsules — safe
-# to memoise globally.
+# Parser cache
 
 _PARSER_CACHE: dict[str, Parser] = {}
 
@@ -90,12 +31,7 @@ SUPPORTED_EXTS = EXTS_JS | EXTS_TS
 
 
 def _languages() -> dict[str, Any]:
-    """Return the language → grammar PyCapsule map.
-
-    Recomputed every call to keep startup imports cheap. The values are
-    immutable so caching them per call (vs. globally) costs us nothing
-    measurable next to the actual parse work.
-    """
+    """Return the language → grammar PyCapsule map."""
     if tree_sitter_javascript is None:                                 # pragma: no cover
         return {}
     return {
@@ -106,14 +42,7 @@ def _languages() -> dict[str, Any]:
 
 
 def _parser_for(file: Path) -> Parser:
-    """Pick the right grammar for a given path's extension.
-
-    ``.tsx`` and ``.jsx`` both need a JSX-aware grammar; the JavaScript
-    grammar handles JSX natively, the TypeScript package exposes a
-    separate ``language_tsx()``. Plain ``.ts`` deliberately uses the
-    non-TSX grammar — TS source with ``<T>`` generics parses
-    ambiguously under the TSX grammar.
-    """
+    """Pick the right grammar for a given path's extension."""
     ext = file.suffix.lower()
     if ext in EXTS_JS:
         key = "js"
@@ -137,54 +66,17 @@ def _parser_for(file: Path) -> Parser:
     return p
 
 
-# --------------------------------------------------------------------------- #
-# Module qname derivation                                                     #
-# --------------------------------------------------------------------------- #
+# Module qname derivation
 
 
-# --------------------------------------------------------------------------- #
-# tsconfig.json path alias resolution                                         #
-# --------------------------------------------------------------------------- #
-# Modern TS projects use ``compilerOptions.paths`` to remap import
-# specifiers — most commonly ``"@/*": ["src/*"]`` so a file imports
-# ``@/lib/foo`` and it resolves to ``src/lib/foo``. Without honouring
-# these aliases the call graph misses every cross-file edge that
-# routes through them (and there are *many* in real codebases).
-#
-# Strategy:
-#
-# 1. Walk up from the importing file until we find a ``tsconfig.json``
-#    or hit the project root.
-# 2. Parse it (allowing comments — ``tsconfig.json`` permits ``//`` and
-#    ``/* ... */`` even though strict JSON does not). Read
-#    ``compilerOptions.baseUrl`` and ``compilerOptions.paths``.
-# 3. For each ``paths`` entry, match the import specifier against the
-#    pattern (``@/*`` is a prefix glob; bare strings match exactly).
-#    Substitute the captured suffix into the first replacement.
-# 4. Resolve the result against ``baseUrl`` (if any) or the
-#    tsconfig's directory; return a path-string the caller can feed
-#    into the same machinery as a relative import.
-#
-# Cache: we stash a per-graph map of ``{tsconfig_dir: parsed_config}``
-# (or ``None`` for "no tsconfig here, don't re-stat") on the Graph
-# under ``_ts_tsconfig_cache``. Multi-file scans of the same project
-# thus parse each tsconfig at most once.
+# tsconfig.json path alias resolution
 
 
 def _strip_jsonc(text: str) -> str:
-    """Strip ``//`` and ``/* ... */`` comments + trailing commas from a
-    JSONC document so :func:`json.loads` can parse it.
-
-    ``tsconfig.json`` is the canonical JSONC user — it allows comments
-    and trailing commas the spec forbids. We do this with regexes
-    rather than a full parser because the only failure mode (a comment
-    inside a string literal) is rare in tsconfig payloads.
-    """
+    """Strip ``//`` and ``/* ... */`` comments + trailing commas from a JSONC document so :func:`json.loads` can parse it."""
     # Block comments first (greedy strip; handles multi-line).
     text = re.sub(r"/\*.*?\*/", "", text, flags=re.DOTALL)
-    # Line comments (``//``). Preserve string-literal content by only
-    # stripping after the last unescaped quote position is balanced —
-    # crude approximation: skip ``//`` inside a `"..."` segment.
+    # Line comments (``//``).
     out: List[str] = []
     in_string = False
     for line in text.splitlines():
@@ -208,14 +100,7 @@ def _strip_jsonc(text: str) -> str:
 
 
 def _load_tsconfig(directory: Path) -> Optional[Dict[str, Any]]:
-    """Return the parsed contents of ``directory/tsconfig.json``, or
-    ``None`` if it doesn't exist or fails to parse.
-
-    Handles the JSONC convention via :func:`_strip_jsonc`. We don't
-    follow ``extends`` chains — most aliases live in the project's
-    own tsconfig, not in a base config. Following ``extends`` is a
-    follow-up if real codebases trip over it.
-    """
+    """Return the parsed contents of ``directory/tsconfig.json``, or ``None`` if it doesn't exist or fails to parse."""
     p = directory / "tsconfig.json"
     if not p.is_file():
         return None
@@ -228,10 +113,7 @@ def _load_tsconfig(directory: Path) -> Optional[Dict[str, Any]]:
 
 
 def _find_tsconfig_dir(file: Path, root: Path) -> Optional[Path]:
-    """Walk from ``file``'s directory up to ``root`` looking for a
-    ``tsconfig.json``. Returns the directory containing it, or ``None``
-    if none was found.
-    """
+    """Walk from ``file``'s directory up to ``root`` looking for a ``tsconfig.json``."""
     cur = file.parent.resolve()
     root = root.resolve()
     while True:
@@ -247,12 +129,7 @@ def _find_tsconfig_dir(file: Path, root: Path) -> Optional[Path]:
 def _resolve_with_tsconfig(
     importer: Path, root: Path, source: str, graph: Graph
 ) -> Optional[str]:
-    """Map ``source`` (a non-relative import specifier) through the
-    nearest tsconfig's ``compilerOptions.paths``.
-
-    Returns a project-rooted path string (e.g. ``"src/lib/foo"``) when
-    the alias matches, ``None`` otherwise.
-    """
+    """Map ``source`` (a non-relative import specifier) through the nearest tsconfig's ``compilerOptions.paths``."""
     cache: Dict[Path, Optional[Tuple[Path, Dict[str, Any]]]] = getattr(
         graph, "_ts_tsconfig_cache", None
     )
@@ -312,15 +189,7 @@ def _resolve_with_tsconfig(
 
 
 def _module_qname(file: Path, root: Path) -> str:
-    """Map ``src/components/Button.tsx`` (relative to ``root``) to
-    ``src.components.Button``.
-
-    Mirrors :func:`evariste.scanner.engine._module_qname`. ``index.ts``/
-    ``index.js`` collapse to their parent dir name (matches Node's
-    module-resolution semantics — `import './foo'` finds `foo/index.ts`
-    transparently — so ``foo`` is the user's mental model of the
-    module identity, not ``foo.index``).
-    """
+    """Map ``src/components/Button.tsx`` (relative to ``root``) to ``src.components.Button``."""
     try:
         rel = file.relative_to(root).with_suffix("")
     except ValueError:
@@ -331,33 +200,14 @@ def _module_qname(file: Path, root: Path) -> str:
     return ".".join(parts) if parts else file.stem
 
 
-# --------------------------------------------------------------------------- #
-# Endpoint pattern (Express / Koa / Hapi / Fastify)                           #
-# --------------------------------------------------------------------------- #
-# We recognise the common decorator-style registration:
-#
-#   app.get('/users', listUsers)
-#   router.post('/users/:id', createUser)
-#   fastify.get('/x', async (req, reply) => { ... })
-#
-# When the second argument is an *identifier* we re-tag that function
-# as kind="endpoint" with the route. When it's an inline arrow we
-# create a synthetic anonymous endpoint node so the agent can still
-# say "GET /users exists" — even though there's no named handler to
-# rename.
+# Endpoint pattern (Express / Koa / Hapi / Fastify)
 
 _ROUTE_VERBS = frozenset({
     "get", "post", "put", "patch", "delete", "options", "head",
     "all", "use",  # Express middleware
 })
 
-# Generic wrappers we unwrap when extracting variable types. Same idea
-# as the Java side: ``Promise<User>`` is a wrapper around ``User``; the
-# user calling ``.getName()`` on the awaited value cares about
-# ``User``, not the promise. We *don't* unwrap collection-shaped
-# generics (``Array<X>``, ``Set<X>``, ``Map<K,V>``, ``ReadonlyArray<X>``,
-# ``X[]``) because most calls on them target the collection itself
-# (``arr.push``, ``arr.length``).
+# Generic wrappers we unwrap when extracting variable types.
 _TS_GENERIC_WRAPPERS = {
     "Promise", "Awaited", "Maybe", "Option", "Optional",
     "Observable", "Subject", "BehaviorSubject", "ReplaySubject",
@@ -365,13 +215,7 @@ _TS_GENERIC_WRAPPERS = {
              # not unwrapping that (it's .current.method, depth-2).
 }
 
-# NestJS controller/method decorators. NestJS reuses the HTTP-verb
-# decorator names from Express but they live in
-# ``@nestjs/common``: ``@Get('/x')`` / ``@Post()`` / etc. on methods,
-# ``@Controller('/api')`` on the class. We treat the decorator name
-# match as the trigger; misclassifying a class with a custom
-# ``@Controller`` from another library is a tolerable rare false
-# positive (the route string is still useful information).
+# NestJS controller/method decorators.
 _NESTJS_VERBS: dict[str, str] = {
     "Get": "GET", "Post": "POST", "Put": "PUT", "Patch": "PATCH",
     "Delete": "DELETE", "Options": "OPTIONS", "Head": "HEAD",
@@ -384,12 +228,7 @@ _NESTJS_VERBS: dict[str, str] = {
 # component?" needs them visible without the user opening the file.
 _FILE_DIRECTIVES = frozenset({"use client", "use server", "use strict"})
 
-# React hooks whose second argument is a dependency array. The
-# rules-of-hooks linter checks that every identifier used inside the
-# first-arg callback that *could* change (props, state, refs) appears
-# in the array. We don't include ``useState``/``useReducer``/``useRef``
-# (one-arg hooks) or ``useContext`` (no deps) — those are state
-# producers, not consumers.
+# React hooks whose second argument is a dependency array.
 _REACT_HOOKS_WITH_DEPS = frozenset({
     "useEffect", "useLayoutEffect", "useMemo", "useCallback",
     "useImperativeHandle", "useInsertionEffect",
@@ -397,28 +236,7 @@ _REACT_HOOKS_WITH_DEPS = frozenset({
 
 
 def _extract_url_literal(node: "TSNode", source: bytes) -> Optional[str]:
-    r"""Best-effort URL extraction from the first arg of an HTTP call.
-
-    Handles the three shapes we see in real code:
-
-    * ``fetch('/api/users')`` — the arg node is a ``string``; strip
-      the surrounding quotes.
-    * ``fetch(\`/api/users/${id}\`)`` — the arg is a
-      ``template_string`` composed of text + template-substitution
-      children.  Emit the text runs verbatim and substitute every
-      hole with ``{}`` — a placeholder that :mod:`evariste`'s
-      route matcher (PR3) treats as a wildcard segment, so
-      ``/api/users/{}`` matches the backend's
-      ``/api/users/:id`` / ``/api/users/{id}`` without needing
-      partial evaluation.
-    * Anything else (identifier, member access, function call) —
-      return ``None``.  We could try to trace the variable back to
-      its declaration, but the value density on that (variables
-      typically come from route-builder helpers whose *output* is
-      easier to capture at the fetch site than at the source of
-      truth) is low; the linker gracefully degrades on ``url=None``
-      entries by dropping them from the edge set.
-    """
+    """Best-effort URL extraction from the first arg of an HTTP call."""
     if node.type == "string":
         # In tree-sitter-typescript ``string`` nodes look like
         # ``'"…"'`` — the surrounding quotes are part of ``.text``.
@@ -428,9 +246,6 @@ def _extract_url_literal(node: "TSNode", source: bytes) -> Optional[str]:
         return raw
     if node.type == "template_string":
         # Concatenate literal chunks; substitute template holes.
-        # ``template_string`` children are a mix of raw text ranges
-        # and ``template_substitution`` nodes; we walk the byte range
-        # and slice.
         pieces: List[str] = []
         cursor = node.start_byte + 1  # skip opening backtick
         for child in node.children:
@@ -460,10 +275,7 @@ def _http_receiver_matches(obj_name: str) -> bool:
 
 
 def _object_pairs(v: "_TsVisitor", obj: "TSNode") -> Dict[str, "TSNode"]:
-    """``{ url: x, item }`` → ``{"url": value_node, "item": node}``.
-
-    A shorthand ``{ item }`` maps to the identifier node itself.
-    """
+    """``{ url: x, item }`` → ``{"url": value_node, "item": node}``."""
     out: Dict[str, TSNode] = {}
     for child in obj.named_children:
         if child.type == "pair":
@@ -480,30 +292,13 @@ def _object_pairs(v: "_TsVisitor", obj: "TSNode") -> Dict[str, "TSNode"]:
     return out
 
 
-# --------------------------------------------------------------------------- #
-# Generic URL evaluation + HTTP-wrapper inference                             #
-# --------------------------------------------------------------------------- #
-# Most apps never call ``fetch`` / ``HttpClient`` with a literal: they
-# go through a helper (``apiFetch(path)``, ``request({url})``, an
-# Angular service) and keep paths in constants (``API.users``,
-# ``CUrls.urlX``). Nothing below knows any helper name. A URL is
-# evaluated into *parts*:
-#   ("lit", text)           literal text
-#   ("key", leaf, owner)    ``owner.leaf`` / ``leaf`` — maybe a constant
-#   ("param", name)         a parameter of the enclosing function
-#   ("dyn",)                anything else
-# A function whose primitive HTTP call has an unresolvable URL is a
-# wrapper; so is any function that forwards its own parameter into a
-# wrapper. Call sites of wrappers that pass a resolvable URL become
-# ``http_calls`` of the calling function.
+# Generic URL evaluation + HTTP-wrapper inference
 
 # Object keys that carry the URL in an options-object call.
 _URL_KEYS = ("url", "uri", "path", "endpoint", "route", "href")
 # Object keys whose presence means the request sends a body.
 _BODY_KEYS = frozenset({"body", "data", "item", "payload", "json", "form"})
-# Constant names / owners that look like they hold a URL. Leaf-only
-# constant lookups are gated on this so ``id`` / ``name`` never
-# resolve to some unrelated string field elsewhere.
+# Constant names / owners that look like they hold a URL.
 _URLISH_RE = re.compile(r"url|uri|path|endpoint|route|api|href", re.I)
 _FUNCTION_NODE_TYPES = frozenset({
     "function_declaration", "function_expression", "function",
@@ -612,9 +407,7 @@ def _url_parts(v: "_TsVisitor", node: Optional["TSNode"], params: set) -> List[U
 
 
 def _only_base_plus_param(parts: List[UrlPart]) -> bool:
-    """``BASE + path`` / ``'$base/$path'``: a parameter supplies the path
-    and the call itself writes no path text, so the function is a
-    wrapper even when ``BASE`` resolves to a constant."""
+    """``BASE + path`` / ``'$base/$path'``: a parameter supplies the path and the call itself writes no path text, so the."""
     has_param = any(p[0] == "param" for p in parts)
     wrote_path = any(p[0] == "lit" and re.search(r"[A-Za-z]", p[1]) for p in parts)
     return has_param and not wrote_path
@@ -627,8 +420,7 @@ def _is_forward(parts: Optional[List[UrlPart]]) -> bool:
 
 
 def _worth_recording(parts: List[UrlPart]) -> bool:
-    """Keep args that could still be a URL once constants are known:
-    a forwarded parameter, a path-like literal, or a name lookup."""
+    """Keep args that could still be a URL once constants are known: a forwarded parameter, a path-like literal, or a name."""
     for p in parts:
         if p[0] in ("param", "key"):
             return True
@@ -756,18 +548,7 @@ def _coerce_http_path(url: str) -> str:
     return raw
 
 
-# --------------------------------------------------------------------------- #
-# HTTP client-call capture (for cross-repo front↔back linking)                #
-# --------------------------------------------------------------------------- #
-# Any call whose *receiver* is one of these names and whose *property*
-# is one of :data:`_HTTP_VERBS` counts as an HTTP request emission.
-# ``fetch`` is treated separately because it's a bare function, not
-# a receiver.method call.
-#
-# We deliberately don't try to unwrap RTK Query / React Query builders
-# here — those internally call ``fetch``/``axios`` and get captured at
-# that lower layer.  Capturing at the primitive gives us one detector
-# per HTTP library instead of N detectors per wrapper.
+# HTTP client-call capture (for cross-repo front↔back linking)
 _HTTP_METHOD_RECEIVERS = frozenset({
     "axios", "http", "$http", "https",  # $http = AngularJS
     "HttpClient",                       # Angular (this.http / this.httpClient)
@@ -780,32 +561,18 @@ _HTTP_VERBS = {
 }
 _FETCH_LIKE = frozenset({"fetch"})  # bare-function HTTP clients
 
-# Regex that recognises the ``method`` key inside a fetch options
-# object literal.  We take the simple textual approach (matches
-# ``method: 'POST'`` / ``method: "post"`` / ``method:'PUT'``) rather
-# than walking the AST — the options object can be a variable, a
-# spread, a helper call, or a computed expression, and we'd have to
-# implement a mini partial evaluator to handle even 30% of the real
-# cases.  A regex on the source slice covers the object-literal
-# happy path (which is ~80% of real code) with three lines of code.
+# Regex that recognises the ``method`` key inside a fetch options object literal.
 _FETCH_METHOD_RE = re.compile(
     r"""method\s*:\s*['"]([A-Za-z]+)['"]""",
     re.VERBOSE,
 )
 
 
-# --------------------------------------------------------------------------- #
-# Visitor                                                                     #
-# --------------------------------------------------------------------------- #
+# Visitor
 
 
-class _TsVisitor:
-    """Recursive-descent walker over a tree-sitter parse tree.
-
-    One instance per file. Mutates ``graph`` in place. Maintains a
-    scope stack so nested ``def``/``class``/method bodies record the
-    right ``parent`` and the right ``contains`` edges.
-    """
+class _TsVisitor(TypedScopeVisitor):
+    """Recursive-descent walker over a tree-sitter parse tree."""
 
     def __init__(self, module: str, file: str, root: Path, graph: Graph,
                  source: bytes) -> None:
@@ -814,87 +581,29 @@ class _TsVisitor:
         self.root = root
         self.graph = graph
         self.source = source
-        # Scope stack: [module, class?, function?, ...]. The top of
-        # this stack is the qname an outgoing call-edge is attributed
-        # to (mirrors Python visitor's ``self._current``).
+        # Scope stack: [module, class?, function?, ...].
         self._scope: List[str] = [module]
-        # Import map: local-name → fully-qualified target qname. Built
-        # by :func:`_h_import_statement` as we walk; consumed by
-        # :func:`resolve_pending` to retire cross-file call edges.
-        # Examples after parsing:
-        #     import { add } from './math'   →   {"add": "math.add"}
-        #     import { a as b } from './m'   →   {"b": "m.a"}
-        #     import D from './m'            →   {"D": "m.D"}
-        #     import * as ns from './m'      →   {"ns": "m"}     (whole module)
-        #     import { x } from 'react'      →   {}              (bare specifier; ignored)
+        # Import map: local-name → fully-qualified target qname.
         self._imports: Dict[str, str] = {}
-        # Variable-type stack. Each frame is a {var_name: type_local_name}
-        # dict; we push on every scope entry (class, function, method,
-        # arrow) so a method's locals don't leak into a sibling's
-        # frame. ``type_local_name`` is the *local* class identifier
-        # ("Util", not "com.x.Util") — resolution to a qname happens
-        # at call-edge emission time using the import map. Class-level
-        # const/let/var assignments live in the class frame so methods
-        # can see them; this is how ``this.service.foo()`` patterns
-        # would eventually resolve (we're skipping ``this.`` for now,
-        # but the structure is in place).
+        # Variable-type stack.
         self._var_types: List[Dict[str, str]] = [{}]
         # Pending Express-style route registrations seen in this file.
-        # We collect them on the way down then apply at the end so a
-        # forward-declared handler still gets re-tagged.
         self._pending_routes: List[Tuple[str, str, str]] = []  # (verb, path, target_qname)
-        # Pending call edges. We defer emission so call-edge target
-        # resolution sees the *complete* set of declarations from
-        # this file (and from every file in the scan, after
-        # :func:`resolve_pending` runs).  Each entry is
-        # ``(target_name, scope_snapshot, line, receiver_type_local, chain)``
-        # where ``receiver_type_local`` is the *local* type name of
-        # the call's receiver (``Util`` for ``u.method()`` when ``u``
-        # was declared ``new Util()``), and ``chain`` is the full
-        # member-access chain when depth > 1 (``["this", "svc", "repo"]``
-        # for ``this.svc.repo.find()``); empty list when the chain is
-        # depth ≤ 1 and the cheaper receiver-type path suffices.
+        # Pending call edges.
         self._pending_calls: List[Tuple[str, List[str], int, Optional[str], List[str]]] = []
         # Per-class field-type registry: ``class_qname → {field: type_local}``.
-        # Populated by :func:`_h_property_signature` /
-        # :func:`_h_public_field_definition` while we're inside a
-        # class body. Multi-hop chain resolution
-        # (``this.svc.repo.find()``) reads this map at resolve time
-        # to step from one class to the next via field types.
         self._field_types_by_class: Dict[str, Dict[str, str]] = {}
         # File-level directives (``"use client"``, ``"use server"``).
-        # Captured at top-of-file by :func:`_h_program`-equivalent
-        # logic and stored on the module node's ``decorators`` list
-        # so seek/inspect surface them without a separate field on
-        # the dataclass.
         self._directives: List[str] = []
         # NestJS @Controller prefix stack (one entry per nested class).
-        # Method-level @Get/@Post handlers concatenate the innermost
-        # prefix with their own path arg to form the route.
         self._nestjs_prefix: List[str] = []
         # Hook-call collection for the React-rules-of-hooks linter.
-        # Populated by :func:`_h_call_expression` when it sees a
-        # call to ``useEffect`` / ``useMemo`` / ``useCallback`` /
-        # ``useImperativeHandle``. The linter consumes this after the
-        # walk to flag missing deps. Each entry is
-        # ``(hook_name, scope, line, callback_node, deps_node)``.
         self._hook_calls: List[Tuple[str, List[str], int, TSNode, Optional[TSNode]]] = []
-        # HTTP call sites collected in this file.  Each entry is
-        # ``{"method", "url", "line", "client", "caller"}`` where
-        # ``caller`` is the innermost function-scope qname (or module
-        # if the call sits at top-level).  Flushed onto function
-        # nodes' ``http_calls`` field at the end of the walk so the
-        # cross-repo linker in PR3 can build FE→BE edges without
-        # re-visiting the AST.
+        # HTTP call sites collected in this file.
         self._http_calls: List[Dict[str, Any]] = []
-        # (leaf, owner, value) for every string class field / module
-        # const / object-literal entry. Owner is the class or object
-        # name ("" at module level).
+        # (leaf, owner, value) for every string class field / module const / object-literal entry.
         self._url_constants: List[Tuple[str, str, str]] = []
-        # Primitive HTTP calls whose URL is not a literal, and calls
-        # that pass something URL-shaped to a function. Both are
-        # resolved in :func:`resolve_pending` once every file has
-        # contributed constants and wrappers are known.
+        # Primitive HTTP calls whose URL is not a literal, and calls that pass something URL-shaped to a function.
         self._http_prims: List[Dict[str, Any]] = []
         self._call_sites: List[Dict[str, Any]] = []
         graph.add_node(Node(id=module, label=module.rsplit(".", 1)[-1],
@@ -903,144 +612,35 @@ class _TsVisitor:
     # ----- top-level entry -------------------------------------------------- #
 
     def visit(self, root: TSNode) -> None:
-        """Walk the parse tree top-down, dispatching on node type.
-
-        Routes are applied at end-of-file (they only depend on this
-        file's own declarations). Call edges are *not* resolved here —
-        they're handed off to :func:`resolve_pending` after every file
-        in the scan has been walked, so cross-file sibling-class
-        lookups see a complete node set instead of whichever subset
-        happened to be parsed first.
-        """
         self._walk(root)
         self._apply_pending_routes()
 
     def _walk(self, node: TSNode) -> None:
-        t = node.type
-        h = _DISPATCH.get(t)
+        h = _DISPATCH.get(node.type)
         if h is not None:
             h(self, node)
         else:
             for c in node.children:
                 self._walk(c)
 
-    # ----- helpers ---------------------------------------------------------- #
-
-    @property
-    def _current(self) -> str:
-        return self._scope[-1]
-
-    def _text(self, node: TSNode) -> str:
-        return self.source[node.start_byte:node.end_byte].decode(
-            "utf-8", errors="replace"
-        )
-
     def _named_child(self, node: TSNode, field: str) -> Optional[TSNode]:
         return node.child_by_field_name(field)
 
-    def _line(self, node: TSNode) -> int:
-        return node.start_point[0] + 1
-
-    def _end_line(self, node: TSNode) -> int:
-        return node.end_point[0] + 1
-
-    def _qname(self, name: str) -> str:
-        return f"{self._current}.{name}"
-
-    def _push(self, qname: str) -> None:
-        """Enter a nested scope (class / function / method / arrow).
-
-        Pushes both the qname onto :attr:`_scope` *and* a fresh
-        empty frame onto :attr:`_var_types`. Variable-type tracking
-        thus has the same nesting semantics as scope tracking — a
-        nested function's local ``const u = new Util()`` doesn't
-        leak into the parent function's frame, but the parent's
-        vars stay visible through the lookup walk in
-        :meth:`_resolve_var_type`.
-        """
-        self._scope.append(qname)
-        self._var_types.append({})
-
-    def _pop(self) -> None:
-        self._scope.pop()
-        self._var_types.pop()
-
-    def _record_var_type(self, name: str, type_local: str) -> None:
-        """Record ``name: type_local`` in the *innermost* frame.
-
-        Top-level (module-scope) declarations live in the bottom-most
-        frame; method-local declarations live in the method frame —
-        both reachable via :meth:`_resolve_var_type`'s outward walk.
-        """
-        if self._var_types:
-            self._var_types[-1][name] = type_local
-
-    def _resolve_var_type(self, name: str) -> Optional[str]:
-        """Walk the var-types stack from innermost outward.
-
-        Used at call-edge emission time to attempt receiver-type
-        resolution: ``s.compute()`` where ``s`` was declared as
-        ``new Service()`` resolves to ``Service.compute`` rather
-        than the bare ``compute`` placeholder.
-        """
-        for frame in reversed(self._var_types):
-            if name in frame:
-                return frame[name]
-        return None
-
     def _resolve_import_path(self, source: str) -> Optional[str]:
-        """Convert an import source string into a project module qname.
-
-        Three resolution strategies, tried in order:
-
-        1.  **Relative imports** (``./math``, ``../shared/util``) —
-            resolve against the importing file's directory and project
-            root; this is the historical behaviour.
-        2.  **TS path alias** (``@/lib/foo``, ``~/components/X``) —
-            consult the nearest ``tsconfig.json``'s ``compilerOptions.paths``
-            map. Most modern TS projects use these (Next.js's default
-            ``@/*`` → ``./src/*`` is the canonical example), and
-            without alias support the resolver gives up on every
-            cross-module call routed through them.
-        3.  **Bare specifier** (``react``, ``lodash``) → return
-            ``None`` so the caller skips. Same behaviour as before.
-
-        Filesystem isn't checked — we return the qname based purely on
-        the path; the post-scan resolver verifies graph membership.
-        """
+        """Convert an import source string into a project module qname."""
         if source.startswith("."):
-            importer = Path(self.file)
-            target = (importer.parent / source).resolve()
-            if target.suffix.lower() in SUPPORTED_EXTS:
-                target = target.with_suffix("")
-            try:
-                rel = target.relative_to(self.root)
-            except ValueError:
+            target = (Path(self.file).parent / source).resolve()
+        else:
+            aliased = _resolve_with_tsconfig(Path(self.file), self.root, source, self.graph)
+            if aliased is None:
                 return None
-            parts = list(rel.parts)
-            if parts and parts[-1] == "index":
-                parts.pop()
-            return ".".join(parts) if parts else None
-        # Path alias resolution — only when a tsconfig.json above the
-        # importing file declares ``compilerOptions.paths``. We cache
-        # tsconfig discoveries per-directory on the Graph so a multi-
-        # file scan reads each tsconfig once.
-        aliased = _resolve_with_tsconfig(
-            Path(self.file), self.root, source, self.graph
-        )
-        if aliased is None:
-            return None
-        # The aliased path is a project-rooted virtual path (e.g.
-        # ``src/lib/foo``). Treat it as relative to ``self.root`` and
-        # collapse ``index``.
-        target = (self.root / aliased).resolve()
+            target = (self.root / aliased).resolve()
         if target.suffix.lower() in SUPPORTED_EXTS:
             target = target.with_suffix("")
         try:
-            rel = target.relative_to(self.root)
+            parts = list(target.relative_to(self.root).parts)
         except ValueError:
             return None
-        parts = list(rel.parts)
         if parts and parts[-1] == "index":
             parts.pop()
         return ".".join(parts) if parts else None
@@ -1050,64 +650,17 @@ class _TsVisitor:
                       signature: Optional[str] = None,
                       decorators: Optional[List[str]] = None,
                       route: Optional[str] = None) -> None:
-        from evariste.scanner.ast_utils import build_ast_path, extract_ts_literals
-        self.graph.add_node(Node(
-            id=qname, label=name, kind=kind,
-            file=self.file, line=self._line(node),
-            end_line=self._end_line(node), parent=self._current,
-            signature=signature, decorators=decorators or [],
-            route=route,
-            start_byte=node.start_byte,
-            end_byte=node.end_byte,
-            ast_kind=node.type,
-            ast_path=build_ast_path(self._scope, node.type, name),
-            literals=extract_ts_literals(node, self.source),
-        ))
-        self.graph.add_edge(Edge(
-            source=self._current, target=qname, kind="contains",
-        ))
+        self._emit_symbol(qname, name, kind, node, signature=signature, decorators=decorators, route=route)
 
     def _add_class(self, qname: str, name: str, node: TSNode, *,
                    bases: Optional[str] = None,
                    decorators: Optional[List[str]] = None) -> None:
-        from evariste.scanner.ast_utils import build_ast_path, extract_ts_literals
-        self.graph.add_node(Node(
-            id=qname, label=name, kind="class",
-            file=self.file, line=self._line(node),
-            end_line=self._end_line(node), parent=self._current,
-            signature=bases, decorators=decorators or [],
-            start_byte=node.start_byte,
-            end_byte=node.end_byte,
-            ast_kind=node.type,
-            ast_path=build_ast_path(self._scope, node.type, name),
-            literals=extract_ts_literals(node, self.source),
-        ))
-        self.graph.add_edge(Edge(
-            source=self._current, target=qname, kind="contains",
-        ))
+        self._emit_symbol(qname, name, "class", node, signature=bases, decorators=decorators)
 
     def _add_call_edge(self, target_name: str, line: int,
                        receiver: Optional[str] = None,
                        chain: Optional[List[str]] = None) -> None:
-        """Queue a call edge for end-of-file resolution.
-
-        ``receiver`` is the local-variable name on the *left* of a
-        member call (``s`` in ``s.compute()``); ``None`` for plain
-        identifier calls (``compute()``) and for ``this``-receiver
-        calls (``this`` is meaningless as a type lookup key).
-
-        ``chain`` is the full receiver chain when depth > 1
-        (``["this", "svc", "repo"]`` for ``this.svc.repo.find()``).
-        Empty list when depth ≤ 1 — the simpler single-receiver path
-        catches that case more cheaply.
-
-        We resolve the receiver's *type* eagerly at queue time —
-        var-types frames are scope-local and only valid until we
-        pop the enclosing scope. The type is recorded as a *local
-        name* (``Util``) and resolved to a qname at
-        :func:`resolve_pending` time using the import map (so a
-        receiver typed via a cross-module import resolves correctly).
-        """
+        """Queue a call edge for end-of-file resolution."""
         if not target_name:
             return
         if self._current == self.module:
@@ -1122,13 +675,7 @@ class _TsVisitor:
 
     def hand_off_pending(self, sink: List["_PendingCall"],
                          field_types_sink: Dict[str, Dict[str, str]]) -> None:
-        """Push every queued call into a graph-level sink list.
-
-        Also merges this file's per-class field-type maps into a
-        graph-level dict — needed so multi-hop chain resolution can
-        peek at any class's field types regardless of which file
-        declares it.
-        """
+        """Push every queued call into a graph-level sink list."""
         prefix = self.module + "."
         imports_snapshot = dict(self._imports)
         for target_name, scope, line, type_local, chain in self._pending_calls:
@@ -1143,14 +690,7 @@ class _TsVisitor:
     # ----- pending Express routes ------------------------------------------ #
 
     def _apply_pending_routes(self) -> None:
-        """Re-tag any handler we saw registered as a route.
-
-        We collect route registrations during the walk and apply at
-        the end so that ``app.get('/x', listX)`` correctly upgrades
-        ``listX`` to ``kind="endpoint"`` even when ``listX`` is
-        declared *after* the registration call (hoisted function
-        declarations).
-        """
+        """Re-tag any handler we saw registered as a route."""
         for verb, path, target in self._pending_routes:
             same_mod_id = f"{self.module}.{target}"
             cand_id = same_mod_id if same_mod_id in self.graph.nodes else target
@@ -1169,12 +709,7 @@ class _TsVisitor:
             existing.route = f"{verb.upper()} {path}"
 
 
-# --------------------------------------------------------------------------- #
-# Per-node handlers                                                           #
-# --------------------------------------------------------------------------- #
-# Each handler signature is ``(visitor, node) -> None``. It may call
-# ``visitor._walk(child)`` to descend; nodes whose subtree we want to
-# skip simply omit the descent.
+# Per-node handlers
 
 
 def _h_function_declaration(v: _TsVisitor, node: TSNode) -> None:
@@ -1196,17 +731,7 @@ def _h_function_declaration(v: _TsVisitor, node: TSNode) -> None:
 
 
 def _h_method_definition(v: _TsVisitor, node: TSNode) -> None:
-    """Class method: ``method() { ... }`` inside a class body.
-
-    Reads the method's leading ``decorator`` siblings to:
-
-    *   Capture decorator names on the resulting function node (so
-        ``inspect`` can show ``@Get('/x')``, ``@UseGuards(...)``, etc.).
-    *   Detect NestJS verb decorators (``@Get('/x')`` / ``@Post()``
-        / etc.) and concatenate with the class-level ``@Controller``
-        prefix to compose a route. The route attribute upgrades the
-        node from ``function`` to ``endpoint``.
-    """
+    """Class method: ``method() { ... }`` inside a class body."""
     name_node = v._named_child(node, "name")
     if name_node is None:
         return
@@ -1236,12 +761,7 @@ def _h_method_definition(v: _TsVisitor, node: TSNode) -> None:
 
 
 def _h_class_declaration(v: _TsVisitor, node: TSNode) -> None:
-    """``class Foo extends Bar { ... }``.
-
-    Reads class-level decorators (``@Controller('/api')``, ``@Component``,
-    ``@Injectable``, …) and uses the NestJS controller prefix when
-    present so method-level verb decorators below compose correctly.
-    """
+    """``class Foo extends Bar { ... }``."""
     name_node = v._named_child(node, "name")
     if name_node is None:
         return
@@ -1252,9 +772,7 @@ def _h_class_declaration(v: _TsVisitor, node: TSNode) -> None:
 
     decorators_text, decorators_with_args = _collect_decorators(v, node)
 
-    # NestJS @Controller('/api') prefix — single-positional string arg
-    # is the route base. Multiple Nest decorators on a class is rare;
-    # we take the first @Controller match.
+    # NestJS @Controller('/api') prefix — single-positional string arg is the route base.
     nest_prefix = ""
     for d_name, d_arg in decorators_with_args:
         if d_name == "Controller" and d_arg is not None:
@@ -1275,18 +793,7 @@ def _h_class_declaration(v: _TsVisitor, node: TSNode) -> None:
 def _collect_decorators(
     v: _TsVisitor, node: TSNode
 ) -> Tuple[List[str], List[Tuple[str, Optional[str]]]]:
-    """Find decorators on a class declaration or a method definition.
-
-    Two grammar shapes to handle:
-
-    1.  Decorators as *direct children* of the node (tree-sitter-typescript's
-        normal layout for both ``class_declaration`` and ``method_definition``).
-    2.  Decorators as *siblings* preceding the node in the parent's
-        children list (some older grammars or ``export_statement`` wrappers).
-
-    We try (1) first, fall back to (2) when no decorators are found
-    as direct children.
-    """
+    """Find decorators on a class declaration or a method definition."""
     text: List[str] = []
     with_args: List[Tuple[str, Optional[str]]] = []
     for c in node.children:
@@ -1303,11 +810,7 @@ def _collect_decorators(
 def _collect_decorators_around(
     v: _TsVisitor, node: TSNode
 ) -> Tuple[List[str], List[Tuple[str, Optional[str]]]]:
-    """Walk siblings and children of the parent looking for ``decorator``
-    nodes that *precede* ``node``. Stops as soon as we hit a non-
-    decorator sibling (decorators are always contiguous immediately
-    before their target).
-    """
+    """Walk siblings and children of the parent looking for ``decorator`` nodes that *precede* ``node``."""
     text: List[str] = []
     with_args: List[Tuple[str, Optional[str]]] = []
     parent = node.parent
@@ -1335,18 +838,7 @@ def _collect_decorators_around(
 
 
 def _decorator_name_and_arg(v: _TsVisitor, dec: TSNode) -> Tuple[Optional[str], Optional[str]]:
-    """Pull ``(name, first_string_arg)`` out of a tree-sitter
-    ``decorator`` node.
-
-    Shapes handled:
-
-    *   ``@Foo`` — bare → ``("Foo", None)``.
-    *   ``@Foo('x')`` — call_expression child → ``("Foo", "x")``.
-    *   ``@Foo({path: 'x'})`` — first arg is an object; we don't
-        introspect it; → ``("Foo", None)``.
-    *   ``@ns.Foo('x')`` — member_expression callee → bare last
-        identifier; → ``("Foo", "x")``.
-    """
+    """Pull ``(name, first_string_arg)`` out of a tree-sitter ``decorator`` node."""
     inner = dec.named_children[0] if dec.named_children else None
     if inner is None:
         return None, None
@@ -1390,9 +882,7 @@ def _strip_string_quotes(s: str) -> str:
 
 
 def _compose_route_ts(verb: str, path: str, prefix: str) -> str:
-    """Compose a NestJS-style route from verb + class prefix + method
-    path. Same shape as the Java helper.
-    """
+    """Compose a NestJS-style route from verb + class prefix + method path."""
     if path and not path.startswith("/"):
         path = "/" + path
     if prefix and not prefix.startswith("/"):
@@ -1404,14 +894,7 @@ def _compose_route_ts(verb: str, path: str, prefix: str) -> str:
 
 
 def _h_property_signature(v: _TsVisitor, node: TSNode) -> None:
-    """``svc: Service;`` / ``private svc: Service;`` / ``public svc = new Service();``
-    in a class body.
-
-    Records the field's declared type in both the visitor's var-type
-    frame (so methods on this class can resolve ``this.svc.x()``)
-    *and* in the per-class field-type registry on the visitor (so the
-    multi-hop chain resolver can hop through this class from elsewhere).
-    """
+    """``svc: Service;`` / ``private svc: Service;`` / ``public svc = new Service();`` in a class body."""
     name_node = node.child_by_field_name("name")
     type_node = node.child_by_field_name("type")
     if name_node is None:
@@ -1443,15 +926,7 @@ def _h_property_signature(v: _TsVisitor, node: TSNode) -> None:
 
 
 def _h_namespace_or_module(v: _TsVisitor, node: TSNode) -> None:
-    """``namespace Foo { ... }`` / ``module Foo { ... }`` (legacy).
-
-    Tree-sitter exposes both as ``internal_module`` /
-    ``ambient_declaration``. We treat the namespace as a *class-like*
-    container — push a scope, recurse into the body, and emit a class
-    node so seek/inspect surface it. Calling into a namespace's
-    members (``Foo.bar()``) then resolves through the same scope-walk
-    that handles nested classes.
-    """
+    """``namespace Foo { ... }`` / ``module Foo { ... }`` (legacy)."""
     name_node = node.child_by_field_name("name")
     if name_node is None:
         for c in node.children:
@@ -1468,16 +943,7 @@ def _h_namespace_or_module(v: _TsVisitor, node: TSNode) -> None:
 
 
 def _h_enum_declaration(v: _TsVisitor, node: TSNode) -> None:
-    """``enum Color { Red, Green = 'g', Blue }``.
-
-    Emits the enum as a class-like container plus one ``function``
-    node per member so seek can find them by name. Members aren't
-    really functions, but using the existing kinds keeps the rest of
-    the pipeline (dust/inspect/seek) working without a new kind.
-    Emitting them as nodes is what makes ``seek("Red")`` find the
-    enum constant — same outcome the Python visitor produces for
-    module-level constants.
-    """
+    """``enum Color { Red, Green = 'g', Blue }``."""
     name_node = node.child_by_field_name("name")
     if name_node is None:
         return
@@ -1488,9 +954,7 @@ def _h_enum_declaration(v: _TsVisitor, node: TSNode) -> None:
     body = node.child_by_field_name("body")
     if body is not None:
         for c in body.named_children:
-            # Enum members are ``property_identifier`` for bare names
-            # (``Red``) or ``enum_assignment`` for explicit values
-            # (``Red = 'r'``).
+            # Enum members are ``property_identifier`` for bare names (``Red``) or ``enum_assignment`` for explicit.
             if c.type == "property_identifier":
                 m_name = v._text(c)
                 m_qname = f"{qname}.{m_name}"
@@ -1519,14 +983,7 @@ def _h_enum_declaration(v: _TsVisitor, node: TSNode) -> None:
 
 
 def _h_program(v: _TsVisitor, node: TSNode) -> None:
-    """Top-level program node — looks for leading ``"use client"`` /
-    ``"use server"`` directives before walking children.
-
-    Modern Next.js / React Server Components rely on these strings to
-    know which side of the runtime owns a file. Surfacing them on the
-    module node means a friend can ``seek "use client"`` to find every
-    client component, which would otherwise require grepping.
-    """
+    """Top-level program node — looks for leading ``"use client"`` / ``"use server"`` directives before walking children."""
     for c in node.children:
         if c.type == "expression_statement":
             inner = c.named_children[0] if c.named_children else None
@@ -1540,9 +997,7 @@ def _h_program(v: _TsVisitor, node: TSNode) -> None:
         if c.type not in {"comment", "hash_bang_line"}:
             break
     if v._directives:
-        # Stamp the module node's decorators with the directives so
-        # they show up in inspect / seek (mirrors how Java class
-        # decorators surface ``@RestController``).
+        # Stamp the module node's decorators with the directives so they show up in inspect / seek (mirrors how Java.
         mod_node = v.graph.nodes.get(v.module)
         if mod_node is not None:
             mod_node.decorators = list(v._directives)
@@ -1551,25 +1006,7 @@ def _h_program(v: _TsVisitor, node: TSNode) -> None:
 
 
 def _h_variable_declarator(v: _TsVisitor, node: TSNode) -> None:
-    """``const foo = () => ...`` / ``const foo = function() {...}`` /
-    ``const u = new Util()`` / ``const u: Util = makeIt()``.
-
-    Three jobs:
-
-    1.  When the value is a function/arrow/class, hoist the binding
-        as a function/class node (matches the surface intent of the
-        code: callers writing ``foo()`` mean the value, not the
-        binding).
-    2.  When the value is ``new SomeClass(...)``, record
-        ``name → SomeClass`` in the current var-type frame so
-        subsequent member calls on ``name`` resolve to ``SomeClass``'s
-        methods.
-    3.  When a TypeScript type annotation is present
-        (``const u: SomeClass = …``), use that as the type even if
-        the initializer is opaque (a function call / a complex
-        expression we can't reason about). The annotation is the
-        ground truth a type checker would see.
-    """
+    """``const foo = () => ...`` / ``const foo = function() {...}`` / ``const u = new Util()`` / ``const u: Util = makeIt()``."""
     name_node = v._named_child(node, "name")
     value_node = v._named_child(node, "value")
     type_node = v._named_child(node, "type")  # TS type_annotation
@@ -1579,9 +1016,7 @@ def _h_variable_declarator(v: _TsVisitor, node: TSNode) -> None:
         return
     name = v._text(name_node)
 
-    # Type tracking — extract a local class identifier from either
-    # the TS annotation or the ``new ...`` initializer. Annotation
-    # wins because it's the explicit ground truth.
+    # Type tracking — extract a local class identifier from either the TS annotation or the ``new ...`` initializer.
     type_local = _type_from_annotation(v, type_node)
     if type_local is None and value_node is not None and \
             value_node.type == "new_expression":
@@ -1612,9 +1047,7 @@ def _h_variable_declarator(v: _TsVisitor, node: TSNode) -> None:
                     else:
                         type_local = head_name
     if type_local is None and value_node is not None and name_node.type == "identifier":
-        # ``const api = useApi()`` — methods of the object a factory or
-        # hook returns are nested under it (``useApi.detachRepo``), and
-        # resolve_pending only accepts a ``<factory>.<method>`` that exists.
+        # ``const api = useApi()`` — methods of the object a factory or hook returns are nested under it.
         call = value_node
         if call.type == "await_expression" and call.named_children:
             call = call.named_children[0]
@@ -1656,23 +1089,7 @@ def _h_variable_declarator(v: _TsVisitor, node: TSNode) -> None:
 
 
 def _h_import_statement(v: _TsVisitor, node: TSNode) -> None:
-    """Parse a single ``import`` declaration into the visitor's
-    :attr:`_imports` map.
-
-    Handles five canonical shapes (see the visitor doc):
-
-    *   ``import D from './m'``                — default
-    *   ``import { a, b as c } from './m'``    — named, possibly aliased
-    *   ``import * as ns from './m'``          — namespace
-    *   ``import './side-effect'``             — bare side-effect (skipped)
-    *   ``import { x } from 'react'``          — bare specifier (external; skipped)
-
-    The skipped shapes are intentional: they don't create local
-    bindings that point at *graphed* nodes. A bare-specifier import
-    from a node module isn't on the project's scan path, so resolving
-    its name to ``react.x`` would just emit a placeholder pruned at
-    graph cleanup time.
-    """
+    """Parse a single ``import`` declaration into the visitor's :attr:`_imports` map."""
     src_str: Optional[str] = None
     clause: Optional[TSNode] = None
     for c in node.children:
@@ -1693,13 +1110,7 @@ def _h_import_statement(v: _TsVisitor, node: TSNode) -> None:
     for c in clause.named_children:
         t = c.type
         if t == "identifier":
-            # Default import: ``import Name from './m'`` → bind
-            # ``Name`` to ``m.Name``. The default export's *real*
-            # symbol name in the source module isn't known without
-            # parsing exports — but the convention (``export default
-            # function Name()``) is exactly this pattern, so we bet
-            # on it. A miss just means the call edge points at a
-            # placeholder that gets pruned.
+            # Default import: ``import Name from './m'`` → bind ``Name`` to ``m.Name``.
             local = v._text(c)
             v._imports[local] = f"{target_module}.{local}"
         elif t == "named_imports":
@@ -1715,31 +1126,13 @@ def _h_import_statement(v: _TsVisitor, node: TSNode) -> None:
                 v._imports[local] = f"{target_module}.{src_name}"
         elif t == "namespace_import":
             # ``import * as ns from './m'`` → ``ns`` *is* the module.
-            # When the agent calls ``ns.something()``, the receiver
-            # tracking + member-call dispatch will look up
-            # ``ns`` as a local — for now we just bind it to the
-            # module qname, which gives sensible inspect/seek output.
             for nc in c.named_children:
                 if nc.type == "identifier":
                     v._imports[v._text(nc)] = target_module
 
 
 def _type_from_annotation(v: _TsVisitor, type_node: Optional[TSNode]) -> Optional[str]:
-    """Extract a local class name from a TS type annotation.
-
-    Handles ``: Foo``, ``: Foo<T>``, ``: Promise<Foo>`` (unwraps),
-    ``: Foo[]`` (unwraps to ``Foo``).  Returns ``None`` for unions /
-    intersections / mapped types / utility types.
-
-    Generic unwrapping rules (mirror :data:`_TS_GENERIC_WRAPPERS`):
-
-    *   ``Promise<User>`` → ``User`` (awaited type matters; plain
-        ``Promise.then`` calls take the bare receiver path so this
-        doesn't break them).
-    *   ``Optional<T>`` / ``Maybe<T>`` → ``T`` (functional libraries).
-    *   ``Array<X>`` / ``X[]`` → not unwrapped (array methods like
-        ``.map`` / ``.filter`` are calls on the array itself).
-    """
+    """Extract a local class name from a TS type annotation."""
     if type_node is None or type_node.type != "type_annotation":
         return None
     for c in type_node.named_children:
@@ -1748,11 +1141,7 @@ def _type_from_annotation(v: _TsVisitor, type_node: Optional[TSNode]) -> Optiona
 
 
 def _extract_ts_type_local(v: _TsVisitor, type_node: TSNode) -> Optional[str]:
-    """Recursive helper: pull a local class identifier from a TS type
-    AST node, unwrapping generics in :data:`_TS_GENERIC_WRAPPERS`.
-
-    Symmetric to the Java side's :func:`_extract_type_local`.
-    """
+    """Recursive helper: pull a local class identifier from a TS type AST node, unwrapping generics in."""
     t = type_node.type
     if t == "type_identifier":
         return v._text(type_node)
@@ -1777,9 +1166,7 @@ def _extract_ts_type_local(v: _TsVisitor, type_node: TSNode) -> Optional[str]:
     return None
 
 
-# Constructors that open a long-lived channel to a route. Both start
-# with a GET handshake, which is how ``_route_method_and_path`` reads
-# a ``WEBSOCKET`` route.
+# Constructors that open a long-lived channel to a route.
 _CHANNEL_CTORS = frozenset({"WebSocket", "EventSource"})
 
 
@@ -1796,8 +1183,7 @@ def _channel_path(url: Optional[str]) -> Optional[str]:
 
 
 def _h_new_expression(v: _TsVisitor, node: TSNode) -> None:
-    """``new WebSocket(`${proto}//${host}/user/…`)`` → an ``http_calls``
-    entry, so the socket's route has the hook that opens it as caller."""
+    """``new WebSocket(`${proto}//${host}/user/…`)`` → an ``http_calls`` entry, so the socket's route has the hook that."""
     ctor = v._named_child(node, "constructor")
     args = v._named_child(node, "arguments")
     if ctor is not None and args is not None and v._text(ctor) in _CHANNEL_CTORS:
@@ -1814,12 +1200,7 @@ def _h_new_expression(v: _TsVisitor, node: TSNode) -> None:
 
 
 def _h_call_expression(v: _TsVisitor, node: TSNode) -> None:
-    """``foo()`` / ``obj.method()`` / ``app.get('/x', handler)``.
-
-    We extract the call target, the receiver (if any), emit an edge
-    from the current scope, and additionally check for Express-style
-    endpoint registrations.
-    """
+    """``foo()`` / ``obj.method()`` / ``app.get('/x', handler)``."""
     fn = v._named_child(node, "function")
     args = v._named_child(node, "arguments")
     target_name: Optional[str] = None
@@ -1831,11 +1212,7 @@ def _h_call_expression(v: _TsVisitor, node: TSNode) -> None:
         v._add_call_edge(target_name, v._line(node),
                          receiver=receiver, chain=chain)
 
-    # React hook-call capture for the rules-of-hooks linter. We grab
-    # the callback (first arg) and deps array (second arg) for the
-    # hooks that take both. The linter pass consumes the snapshot
-    # from the graph; we keep the data on the visitor here so the
-    # caller's scope stack accompanies each captured call.
+    # React hook-call capture for the rules-of-hooks linter.
     if target_name in _REACT_HOOKS_WITH_DEPS and args is not None:
         kids = list(args.named_children)
         cb = kids[0] if len(kids) >= 1 else None
@@ -1848,19 +1225,6 @@ def _h_call_expression(v: _TsVisitor, node: TSNode) -> None:
             )
 
     # HTTP-client call capture — the front→back linking primitive.
-    #
-    # We recognise three shapes:
-    #   * bare ``fetch(url, opts?)``     — url = arg[0], method from
-    #                                       opts.method or default GET
-    #   * ``axios.<verb>(url, ...)`` /   — verb → method, url = arg[0]
-    #     ``$http.<verb>(...)`` etc.
-    #   * ``axios(url, opts?)`` /        — url = arg[0], method from
-    #     ``axios({url, method})``         opts or unknown
-    #
-    # The captured record is attached to the *innermost function
-    # scope* (or the module if we're at top level).  The cross-repo
-    # linker in PR3 reads these records and emits ``calls_http``
-    # edges to matching backend endpoint nodes.
     if target_name in _FETCH_LIKE and args is not None:
         kids = list(args.named_children)
         if kids:
@@ -1868,9 +1232,7 @@ def _h_call_expression(v: _TsVisitor, node: TSNode) -> None:
             method = "GET"  # fetch default
             has_body: Optional[bool] = None
             if len(kids) >= 2 and kids[1].type == "object":
-                # Best-effort textual scan of the options-object slice
-                # for a ``method: '…'`` pair.  Handles the ~80% happy
-                # path without a proper partial-evaluation pass.
+                # Best-effort textual scan of the options-object slice for a ``method: '…'`` pair.
                 opts_txt = v.source[kids[1].start_byte:kids[1].end_byte].decode(
                     "utf-8", "replace")
                 m = _FETCH_METHOD_RE.search(opts_txt)
@@ -1890,8 +1252,6 @@ def _h_call_expression(v: _TsVisitor, node: TSNode) -> None:
         is_http_prim = True
     elif _http_member_call(v, fn) is not None:
         # ``axios.get(...)`` / ``this.http.post(...)`` / ``api.delete``.
-        # Done *before* the Express-registration check below so a
-        # client-side ``axios.post`` isn't misread as a server route.
         client, verb_lc = _http_member_call(v, fn)
         kids = list(args.named_children) if args is not None else []
         url = _extract_url_literal(kids[0], v.source) if kids else None
@@ -1909,9 +1269,7 @@ def _h_call_expression(v: _TsVisitor, node: TSNode) -> None:
         is_http_prim = False
 
     if not is_http_prim and target_name and args is not None and args.named_children:
-        # Any other call that passes something URL-shaped. Whether the
-        # callee is an HTTP wrapper is only known after every file is
-        # walked (see :func:`_resolve_http_wrappers`).
+        # Any other call that passes something URL-shaped.
         params = _enclosing_params(v, node)
         summaries = []
         for i, arg in enumerate(args.named_children):
@@ -1925,12 +1283,7 @@ def _h_call_expression(v: _TsVisitor, node: TSNode) -> None:
                 "line": v._line(node), "args": summaries,
             })
 
-    # Express-style route registration:
-    #   app.get('/x', handlerName)
-    # We recognise *this* shape only — the dotted `.get`, single string
-    # literal as first arg, and an identifier (or arrow function) as
-    # second arg. False positives are cheap (just a misclassified
-    # handler) and false negatives merely lose a route in dust output.
+    # Express-style route registration: app.get('/x', handlerName) We recognise *this* shape only — the dotted.
     if fn is not None and fn.type == "member_expression":
         prop = v._named_child(fn, "property")
         verb = v._text(prop) if prop is not None else ""
@@ -1961,9 +1314,7 @@ def _h_jsx_opening_or_self_closing(v: _TsVisitor, node: TSNode) -> None:
     if name_node is None:
         return
     target = v._text(name_node)
-    # Skip lowercase HTML elements (``<div>``, ``<span>`` etc.). React
-    # convention is that capitalised names are user components; the
-    # graph care is "which user components render which".
+    # Skip lowercase HTML elements (``<div>``, ``<span>`` etc.).
     head = target.split(".", 1)[0]
     if head and head[0].islower():
         # Still walk children so attributes' expressions get visited.
@@ -1975,9 +1326,7 @@ def _h_jsx_opening_or_self_closing(v: _TsVisitor, node: TSNode) -> None:
         v._walk(c)
 
 
-# Dispatch table: node.type → handler. Anything not listed falls
-# through to ``_walk_children``. Splitting this out as a module-level
-# dict makes adding language-specific subtypes cheap.
+# Dispatch table: node.type → handler.
 
 _DISPATCH = {
     # Top-of-file directive detection.
@@ -2009,35 +1358,16 @@ _DISPATCH = {
 }
 
 
-# Type alias for the post-scan pending-call entries. Spelled out at
-# module scope so :func:`resolve_pending` and :meth:`_TsVisitor.hand_off_pending`
-# stay in sync.
-#   prefix              — module-prefix for sibling-class scoping
-#   target_name         — the call's textual target (last identifier)
-#   scope_snapshot      — scope stack at call site (innermost-last)
-#   line                — source line of the call
-#   receiver_type_local — receiver's local type ("Util") or None
-#   imports             — file's import map (local_name → qname)
-#   module              — file's module qname (for same-module fallback)
-#   chain               — full receiver chain (depth > 1) or empty list
+# Type alias for the post-scan pending-call entries.
 _PendingCall = Tuple[str, str, List[str], int, Optional[str],
                      Dict[str, str], str, List[str]]
 
 
-# --------------------------------------------------------------------------- #
-# Helpers used inside handlers                                                #
-# --------------------------------------------------------------------------- #
+# Helpers used inside handlers
 
 
 def _signature_text(v: _TsVisitor, node: TSNode) -> Optional[str]:
-    """Best-effort textual signature for a function-like node.
-
-    For ``function foo(a, b)``: ``"(a, b)"``.
-    For arrow ``async (x: number) => x + 1``: ``"async (x: number)"``.
-    Falls back to ``None`` on weird shapes; the analyzer doesn't depend
-    on the signature being well-formed (it's purely informational for
-    ``inspect`` and ``project_skeleton``).
-    """
+    """Best-effort textual signature for a function-like node."""
     params = v._named_child(node, "parameters")
     if params is None:
         return None
@@ -2045,26 +1375,7 @@ def _signature_text(v: _TsVisitor, node: TSNode) -> Optional[str]:
 
 
 def _extract_callee(v: _TsVisitor, fn: TSNode) -> Tuple[Optional[str], Optional[str], List[str]]:
-    """Return ``(target_name, receiver_name, chain)`` for a call's function expr.
-
-    *   ``target_name``: the method/identifier being called.
-    *   ``receiver_name``: bare-identifier or ``this`` receiver, or
-        ``None`` when the call has no receiver / a complex receiver.
-    *   ``chain``: full member-access chain when the receiver is
-        itself a member access (depth > 1). ``["this", "svc", "repo"]``
-        for ``this.svc.repo.find()``. Empty list for depth ≤ 1.
-
-    Examples:
-        ``foo()``               → ``("foo", None, [])``
-        ``obj.method()``        → ``("method", "obj", [])``
-        ``this.foo()``          → ``("foo", "this", [])``
-        ``this.svc.find()``     → ``("find", "this", ["this", "svc"])``
-        ``this.svc.repo.foo()`` → ``("foo", "this", ["this", "svc", "repo"])``
-        ``a.b.c()``             → ``("c", None, ["a", "b"])`` (chain
-                                  starts at first non-this identifier)
-        ``new Foo()``           → ``("Foo", None, [])``
-        Anything else           → ``(None, None, [])``.
-    """
+    """Return ``(target_name, receiver_name, chain)`` for a call's function expr."""
     t = fn.type
     if t == "identifier":
         return v._text(fn), None, []
@@ -2095,17 +1406,7 @@ def _extract_callee(v: _TsVisitor, fn: TSNode) -> Tuple[Optional[str], Optional[
 
 
 def _flatten_member_chain(v: _TsVisitor, node: TSNode) -> List[str]:
-    """Flatten a JS/TS ``member_expression`` chain into a left-to-right
-    identifier list.
-
-    ``this.svc.repo`` parses as
-    ``member_expression(member_expression(this, svc), repo)``. We walk
-    inward repeatedly, collecting the ``property`` field at each level
-    plus the innermost ``object``. Returns the empty list when the
-    chain contains anything we can't represent as a plain identifier
-    (a method call mid-chain, a ``[]`` index, optional chaining); the
-    resolver then falls back to single-receiver lookup.
-    """
+    """Flatten a JS/TS ``member_expression`` chain into a left-to-right identifier list."""
     parts: List[str] = []
     cur: TSNode = node
     while cur.type == "member_expression":
@@ -2123,24 +1424,11 @@ def _flatten_member_chain(v: _TsVisitor, node: TSNode) -> List[str]:
     return parts
 
 
-# --------------------------------------------------------------------------- #
-# Public entry points                                                         #
-# --------------------------------------------------------------------------- #
+# Public entry points
 
 
 def scan_file(path: Path, root: Path, graph: Graph) -> None:
-    """Parse a single ``.js/.jsx/.ts/.tsx`` file and merge into ``graph``.
-
-    ``path`` must be an existing file with a supported extension. ``root``
-    is the project root used to derive the dotted module qname. The
-    function is idempotent: re-scanning the same file replaces the file's
-    nodes/edges in the graph (because :meth:`Graph.add_node` deduplicates
-    on id and our edge keys are stable).
-
-    Pending call edges from this file are stashed onto a per-graph list
-    on the graph object (``_ts_pending_calls``); call :func:`resolve_pending`
-    after the multi-file scan completes to materialize them.
-    """
+    """Parse a single ``.js/.jsx/.ts/.tsx`` file and merge into ``graph``."""
     if path.suffix.lower() not in SUPPORTED_EXTS:
         raise ValueError(f"unsupported extension: {path}")
     if _IMPORT_ERROR:
@@ -2160,9 +1448,7 @@ def scan_file(path: Path, root: Path, graph: Graph) -> None:
     try:
         tree = parser.parse(source)
     except Exception:
-        # Don't let a malformed source file break a multi-file scan —
-        # tree-sitter is error-tolerant but the wrappers occasionally
-        # surface allocator failures on extreme inputs.
+        # Don't let a malformed source file break a multi-file scan — tree-sitter is error-tolerant but the wrappers.
         return
     qname = _module_qname(path, root)
     visitor = _TsVisitor(module=qname, file=str(path), root=root,
@@ -2202,10 +1488,7 @@ def scan_file(path: Path, root: Path, graph: Graph) -> None:
         hooks_sink = []
         graph._ts_hook_calls = hooks_sink  # type: ignore[attr-defined]
     for hook_name, scope, line, cb_node, deps_node in visitor._hook_calls:
-        # Snapshot text now while we still have the source bytes; the
-        # tree-sitter node references would dangle once this function
-        # returns. Each entry is
-        # ``(hook_name, file, line, scope, callback_text, deps_text_list)``.
+        # Snapshot text now while we still have the source bytes; the tree-sitter node references would dangle once.
         cb_text = source[cb_node.start_byte:cb_node.end_byte].decode(
             "utf-8", errors="replace"
         )
@@ -2219,9 +1502,7 @@ def scan_file(path: Path, root: Path, graph: Graph) -> None:
                             "utf-8", errors="replace"
                         )
                     )
-                # Member-access deps (``state.value``) we record as the
-                # full text so the linter can compare; these still
-                # satisfy the dep array even if the member changes.
+                # Member-access deps (``state.value``) we record as the full text so the linter can compare; these still.
                 elif d.type == "member_expression":
                     deps_list.append(
                         source[d.start_byte:d.end_byte].decode(
@@ -2231,11 +1512,7 @@ def scan_file(path: Path, root: Path, graph: Graph) -> None:
         hooks_sink.append((hook_name, str(path), line, list(scope),
                            cb_text, deps_list, _hook_names(cb_node, source)))
 
-    # Attribute captured HTTP client calls onto their enclosing scope
-    # node.  ``caller`` is the qname the visitor recorded at the point
-    # of the call (innermost function, class method, or module).  We
-    # push one entry per site — the linker in PR3 walks these lists
-    # to build FE→BE edges.
+    # Attribute captured HTTP client calls onto their enclosing scope node.
     for hc in visitor._http_calls:
         caller = hc.pop("caller", None)
         if caller is None or caller not in graph.nodes:
@@ -2257,22 +1534,7 @@ def _attach_http(graph: Graph, caller: Optional[str], rec: Dict[str, Any]) -> No
 
 
 def _resolve_http_wrappers(graph: Graph) -> None:
-    """Turn deferred HTTP primitives and URL-carrying call sites into
-    ``http_calls`` once every file has contributed constants.
-
-    1. A primitive (``fetch`` / ``http.get`` …) whose URL resolves via
-       constants is attached as-is. One that doesn't resolve, inside a
-       function with parameters, makes that function a *wrapper* with
-       the primitive's verb.
-    2. A function that forwards one of its own parameters as the URL
-       of a call to a wrapper is a wrapper too (fixpoint).
-    3. Every other call to a wrapper whose URL argument resolves is an
-       HTTP call of its caller. Verb: explicit ``method`` key, else
-       the wrapper's single verb, else a verb-named wrapper
-       (``post(...)``), else ``*`` with a ``has_body`` hint.
-
-    Idempotent: clears the graph-level queues.
-    """
+    """Turn deferred HTTP primitives and URL-carrying call sites into ``http_calls`` once every file has contributed constants."""
     consts = _UrlConstants(getattr(graph, "_ts_url_constants", []))
     prims: List[Dict[str, Any]] = getattr(graph, "_ts_http_prims", [])
     sites: List[Dict[str, Any]] = getattr(graph, "_ts_call_sites", [])
@@ -2338,210 +1600,19 @@ def _resolve_http_wrappers(graph: Graph) -> None:
 
 
 def resolve_pending(graph: Graph) -> None:
-    """Materialize every pending JS/TS call edge against the now-complete
-    graph. Idempotent: clears the pending list after running, so calling
-    twice is a no-op.
-
-    Also resolves HTTP calls that go through wrapper functions or URL
-    constants, which cannot be attached until every file is walked.
-
-    Resolution strategy (per pending call), in priority order:
-
-    1. **Receiver-type lookup** — ``s.method()`` where ``s`` was
-       declared ``new Service()`` (or ``: Service``) resolves to
-       ``Service.method``.  We resolve the local ``Service`` to a
-       qname via the file's import map first, then fall back to the
-       same-module class. This catches the most common cross-class
-       call shape (``service.compute()``) without needing real type
-       inference.
-    2. **Scope walk** — innermost outward, trying ``{scope}.{name}``.
-       Catches ``this.method()``, sibling-method calls, bare calls to
-       module-level helpers.
-    3. **Import lookup** — bare identifier ``foo()`` where ``foo`` was
-       imported from another file resolves to the cross-file qname.
-       Same idea for ``new Foo()`` and ``<Foo />`` when ``Foo`` was
-       imported.
-    4. **Same-module class lookup** — for unimported, unresolved
-       identifiers that match a class declared in the same module
-       (``<LocalThing />`` or ``new LocalThing()``).
-    5. **Same-module method lookup** — bare ``method()`` where the
-       same module has exactly one function named ``method``.
-       Multiple candidates ⇒ skip (we don't guess).
-    6. **Placeholder** — leave a bare-name target. ``prune_external``
-       drops it if ``external=False``.
-
-    Receiver-type resolution gates on the receiver's type qname being
-    *in the graph* before we attribute the call to it; otherwise we
-    fall through. This means a typed reference to a class we didn't
-    scan (e.g. an imported npm-package class) doesn't pollute the
-    graph with phantom edges into nonexistent nodes.
-    """
+    """Materialize every pending JS/TS call edge against the now-complete graph."""
     _resolve_http_wrappers(graph)
-
-    pending: List[_PendingCall] = getattr(graph, "_ts_pending_calls", [])
-    if not pending:
-        return
-
-    field_types: Dict[str, Dict[str, str]] = getattr(
-        graph, "_ts_field_types", {}
+    resolve_typed_pending(
+        graph,
+        getattr(graph, "_ts_pending_calls", []),
+        getattr(graph, "_ts_field_types", {}),
+        getattr(graph, "_ts_imports_by_class", {}),
+        has_wildcards=False,
     )
-    imports_by_class: Dict[str, Tuple[Dict[str, str], str]] = getattr(
-        graph, "_ts_imports_by_class", {}
-    )
-
-    indices: Dict[str, Tuple[Dict[str, str], Dict[str, List[str]]]] = {}
-
-    def _indices_for(prefix: str) -> Tuple[Dict[str, str], Dict[str, List[str]]]:
-        if prefix in indices:
-            return indices[prefix]
-        cls_idx: Dict[str, str] = {}
-        meth_idx: Dict[str, List[str]] = {}
-        for nid, node in graph.nodes.items():
-            if not nid.startswith(prefix):
-                continue
-            tail = nid.rsplit(".", 1)[-1]
-            if node.kind == "class":
-                cls_idx.setdefault(tail, nid)
-            elif node.kind in {"function", "endpoint"}:
-                meth_idx.setdefault(tail, []).append(nid)
-        indices[prefix] = (cls_idx, meth_idx)
-        return cls_idx, meth_idx
-
-    def _hop_field_to_class(class_qname: str, field: str) -> Optional[str]:
-        """Resolve ``class_qname.<field>`` to the type's qname.
-
-        Mirrors the Java helper: the field's declared *local* type is
-        upgraded to a qname using the *declaring file's* import map
-        (so cross-package chains resolve), then verified against the
-        graph. Returns ``None`` when the field isn't on the class or
-        when its type isn't a graph-resident class.
-        """
-        fmap = field_types.get(class_qname)
-        if not fmap:
-            return None
-        type_local = fmap.get(field)
-        if type_local is None:
-            return None
-        ctx = imports_by_class.get(class_qname)
-        if ctx is None:
-            return type_local if type_local in graph.nodes else None
-        f_imports, f_module = ctx
-        cand = f_imports.get(type_local) or f"{f_module}.{type_local}"
-        return cand if cand in graph.nodes else None
-
-    for entry in pending:
-        prefix, target_name, scope, line, type_local, imports, module, chain = entry
-        target = target_name
-        resolved = False
-
-        # 1. Receiver-type lookup — ``s.compute()`` where s: Service.
-        if type_local:
-            type_qname = (
-                imports.get(type_local) or f"{module}.{type_local}"
-            )
-            cand = f"{type_qname}.{target_name}"
-            if cand in graph.nodes:
-                target = cand
-                resolved = True
-
-        # 1b. Multi-hop chain resolution — ``this.svc.repo.find()``.
-        if not resolved and chain and len(chain) >= 2:
-            anchor: Optional[str] = None
-            if chain[0] == "this":
-                if len(scope) >= 2:
-                    anchor = scope[-2]  # enclosing class
-            elif type_local:
-                cand = imports.get(type_local) or f"{module}.{type_local}"
-                if cand in graph.nodes:
-                    anchor = cand
-            if anchor is not None:
-                cur = anchor
-                ok = True
-                for hop in chain[1:]:
-                    nxt = _hop_field_to_class(cur, hop)
-                    if nxt is None:
-                        ok = False
-                        break
-                    cur = nxt
-                if ok and cur:
-                    cand = f"{cur}.{target_name}"
-                    if cand in graph.nodes:
-                        target = cand
-                        resolved = True
-
-        # 2. Scope walk.
-        if not resolved:
-            for scope_qname in reversed(scope):
-                cand = f"{scope_qname}.{target_name}"
-                if cand in graph.nodes:
-                    target = cand
-                    resolved = True
-                    break
-
-        # 3. Imports — cross-file resolved name.
-        if not resolved and target_name in imports:
-            imported_qname = imports[target_name]
-            if imported_qname in graph.nodes:
-                target = imported_qname
-                resolved = True
-            else:
-                # Imported from a file that wasn't scanned (or whose
-                # exported symbol differs in name from the import). Use
-                # the imported qname anyway as a placeholder; the prune
-                # pass drops it cleanly when external=False, and when
-                # external=True it gives the agent a meaningful pointer
-                # into the upstream module rather than a bare token.
-                target = imported_qname
-
-        # 4. Same-module class lookup.
-        if not resolved:
-            cls_idx, meth_idx = _indices_for(prefix)
-            if target_name in cls_idx:
-                target = cls_idx[target_name]
-                resolved = True
-            else:
-                # 5. Same-module unique-method lookup.
-                candidates = meth_idx.get(target_name, [])
-                if len(candidates) == 1:
-                    target = candidates[0]
-                    resolved = True
-
-        graph.add_edge(Edge(
-            source=scope[-1], target=target, kind="call",
-            call_lines=[line],
-        ))
-        if target not in graph.nodes:
-            graph.add_node(Node(
-                id=target, label=target.rsplit(".", 1)[-1], kind="function",
-            ))
-
     graph._ts_pending_calls = []  # type: ignore[attr-defined]
 
 
-# --------------------------------------------------------------------------- #
-# React rules-of-hooks: missing-deps detector                                 #
-# --------------------------------------------------------------------------- #
-# The hook calls captured during scan are textual snapshots — we have
-# the callback body and the deps array (or absence). We re-tokenise
-# both with a tiny JS lexer that's good enough to pull out
-# *identifier references* without false positives on:
-#
-# *   string literals,
-# *   property access right-hand sides (``a.b`` — ``b`` is a property,
-#     not a free identifier),
-# *   declaration names (``const x = 1`` — ``x`` is a declaration, not
-#     a use),
-# *   keywords (``if``, ``return``, ``true``, ``false``, ...).
-#
-# For each free identifier in the callback body we ask: is it in
-# (a) the deps array, (b) the obvious built-in/global set, or (c) a
-# locally declared name? If none of those, we flag it.
-#
-# We deliberately don't cross-check against actual React state /
-# props — that requires a type-aware analysis we don't ship. The
-# heuristic here is "free identifier used inside the callback that
-# isn't in the deps array and isn't obviously safe", which catches
-# ~80% of real bugs and produces ~5% false positives in practice.
+# React rules-of-hooks: missing-deps detector
 
 
 _JS_KEYWORDS = frozenset({
@@ -2572,19 +1643,7 @@ _JS_BUILTINS = frozenset({
 })
 
 
-# Heuristic identifier-reference extractor. We don't run a full TS
-# parser at lint time (we already have the call collected; we'd
-# rather not double-parse it). Instead we tokenise with a lightweight
-# regex pass that:
-#
-# *   strips strings (``"..."``, ``'...'``, template literals — the
-#     latter only naively; ${...} interpolations are still scanned),
-# *   strips block / line comments,
-# *   collects every word matching ``\b[A-Za-z_$][A-Za-z0-9_$]*\b``
-#     except those *immediately preceded* by ``.`` or ``?.``
-#     (member access — those names aren't free).
-#
-# The output is the set of free identifier *names* used in the body.
+# Heuristic identifier-reference extractor.
 
 _STRING_RE = re.compile(
     r'(?:"(?:[^"\\]|\\.)*"|\'(?:[^\'\\]|\\.)*\'|`(?:[^`\\]|\\.)*`)',
@@ -2600,16 +1659,7 @@ _PARAM_RE = re.compile(r"\(([^)]*)\)")  # very crude — first paren-group
 
 
 def _module_qname_from_id(qname: str) -> str:
-    """Return the module-qname prefix of an arbitrary qname.
-
-    Heuristic: treat the part *before* the first capitalised segment
-    as the module. Works because file qnames are dotted-lowercase
-    (``src.lib.util``) and class / function names typically aren't.
-    Used only by the hook-linter's stable-ident filter — false
-    positives there mean a tiny additional set of names get treated
-    as stable, which is a friendlier failure mode than mis-flagging
-    real bugs.
-    """
+    """Return the module-qname prefix of an arbitrary qname."""
     parts = qname.split(".")
     return ".".join(parts[:-1]) if len(parts) > 1 else qname
 
@@ -2622,14 +1672,7 @@ def _strip_js_strings_and_comments(src: str) -> str:
 
 
 def _free_idents_in_body(body: str) -> List[Tuple[str, int]]:
-    """Return ``(name, char_offset)`` pairs of free identifier
-    references in a function-expression source body.
-
-    "Free" = not preceded immediately by ``.`` or ``?.`` (so
-    ``a.b`` only contributes ``a``, not ``b``). We also skip JS
-    keywords. The offset is purely informational; callers use it to
-    deduplicate while preserving order.
-    """
+    """Return ``(name, char_offset)`` pairs of free identifier references in a function-expression source body."""
     cleaned = _strip_js_strings_and_comments(body)
     out: List[Tuple[str, int]] = []
     for m in _IDENT_RE.finditer(cleaned):
@@ -2650,23 +1693,12 @@ def _free_idents_in_body(body: str) -> List[Tuple[str, int]]:
 
 
 def _decls_in_body(body: str) -> set:
-    """Return the set of identifier names *declared* inside a callback
-    body. Used to subtract from the free-ident set so a local
-    ``const x = ...`` doesn't show up as a missing dep.
-
-    Purely textual — won't catch shadowing nuances or destructured
-    declarations (``const {a, b} = obj`` declares a and b but our
-    regex misses it). False negatives here mean the linter may flag
-    a destructured local as a missing dep; tolerable noise vs.
-    missing real bugs.
-    """
+    """Return the set of identifier names *declared* inside a callback body."""
     cleaned = _strip_js_strings_and_comments(body)
     decls = set()
     for m in _DECL_KEYWORDS_RE.finditer(cleaned):
         decls.add(m.group(1))
-    # Function/arrow parameters — pull the first parenthesised group as
-    # a rough approximation. Won't handle multi-line params or default
-    # values cleanly but covers most callback shapes.
+    # Function/arrow parameters — pull the first parenthesised group as a rough approximation.
     head_match = _PARAM_RE.search(cleaned)
     if head_match is not None:
         for raw in head_match.group(1).split(","):
@@ -2710,14 +1742,7 @@ def _param_names(fn: TSNode) -> List[TSNode]:
 
 
 def _hook_names(cb: TSNode, source: bytes) -> Dict[str, List[str]]:
-    """What the rules-of-hooks check needs, read off the syntax tree.
-
-    ``candidates``: names the enclosing component declares (parameters
-    and its own top-level statements), the only values a deps array can
-    need. ``stable``: state setters and refs, which never change.
-    ``refs``: identifiers the callback reads, in order. ``local``: names
-    the callback declares itself, which shadow the component's.
-    """
+    """What the rules-of-hooks check needs, read off the syntax tree."""
     def text(n: TSNode) -> str:
         return source[n.start_byte:n.end_byte].decode("utf-8", errors="replace")
 
@@ -2773,9 +1798,7 @@ def _dep_root(dep: str) -> str:
 
 
 def _hook_finding_from_tree(hook: str, deps: List[str], names: Dict[str, List[str]]) -> Dict[str, List[str]]:
-    """Missing deps: component values the callback reads and the array
-    omits. Unused deps only for ``useMemo``/``useCallback``: an effect may
-    list a value just to re-run when it changes."""
+    """Missing deps: component values the callback reads and the array omits."""
     excluded = set(names["stable"]) | set(names["local"])
     candidates = set(names["candidates"]) - excluded
     covered = {_dep_root(d) for d in deps}
@@ -2787,25 +1810,7 @@ def _hook_finding_from_tree(hook: str, deps: List[str], names: Dict[str, List[st
 
 
 def find_hook_issues(graph: Graph) -> List[Dict[str, Any]]:
-    """Return a list of rules-of-hooks findings for every captured hook
-    call on the graph.
-
-    Each finding is a dict with: ``hook``, ``file``, ``line``,
-    ``scope`` (the enclosing component / function qname),
-    ``missing`` (deps used in the callback that aren't in the array),
-    ``unused`` (deps in the array that the callback doesn't reference).
-
-    Empty list when there are no hook calls or when the graph wasn't
-    populated by :func:`scan_file` (e.g. a Python-only repo).
-
-    Stable-identifier filtering: a free identifier that resolves to a
-    *top-level* declaration in the same module (a hoisted ``function``,
-    a top-level ``class`` / ``const``, or any cross-module imported
-    symbol) is treated as stable across renders and *not* flagged as
-    a missing dep. This matches eslint-plugin-react-hooks' behaviour
-    for the common-sense case "calling a top-level helper from
-    inside a hook callback shouldn't require the helper in deps".
-    """
+    """Return a list of rules-of-hooks findings for every captured hook call on the graph."""
     findings: List[Dict[str, Any]] = []
     hook_calls: List[Tuple[str, str, int, List[str], str, Optional[List[str]]]] = (
         getattr(graph, "_ts_hook_calls", [])
@@ -2852,10 +1857,7 @@ def find_hook_issues(graph: Graph) -> List[Dict[str, Any]]:
             seen.add(name)
             free_unique.append(name)
         if deps is None:
-            # Hooks whose deps array is omitted *always* re-run; that
-            # is sometimes intentional, but more often a missing-deps
-            # bug for ``useMemo``/``useCallback`` (which without deps
-            # become useless). Flag with empty-deps marker.
+            # Hooks whose deps array is omitted *always* re-run; that is sometimes intentional, but more often a.
             findings.append({
                 "hook": hook_name, "file": file, "line": line,
                 "scope": scope[-1] if scope else "",
@@ -2864,11 +1866,7 @@ def find_hook_issues(graph: Graph) -> List[Dict[str, Any]]:
                 "missing": [], "unused": [],
             })
             continue
-        # Deps may include member-access expressions (``state.value``)
-        # — match those as a *prefix*: any free ident used in the body
-        # whose member chain is the dep counts as covered. We only
-        # know identifier roots from `free`, so for a dep ``state.x``,
-        # if the body uses ``state``, the dep covers it.
+        # Deps may include member-access expressions (``state.value``) — match those as a *prefix*: any free ident.
         deps_root_names = {_dep_root(d) for d in deps}
         missing = [n for n in free_unique if n not in deps_root_names]
         unused = [d for d in deps

@@ -38,9 +38,7 @@ def _ok(req_id: Any, result: Any) -> Dict[str, Any]:
     return {"jsonrpc": "2.0", "id": req_id, "result": result}
 
 
-# Names agents reach for instead of the schema's own. Only used when the
-# schema's name is missing, so a tool that really takes ``node_id``
-# keeps it.
+# Names agents reach for instead of the schema's own.
 _ARG_ALIASES: Dict[str, Tuple[str, ...]] = {
     "id": ("node_id", "node", "symbol", "symbol_id", "name"),
     "scope": ("prefix", "module", "path"),
@@ -97,12 +95,7 @@ def _missing_arg_text(tool: "Tool", key: str, args: Dict[str, Any]) -> Optional[
 
 
 def dispatch(req: Dict[str, Any], ctx: Context) -> Optional[Dict[str, Any]]:
-    """Turn one JSON-RPC request into zero-or-one response.
-
-    Returns ``None`` for notifications (no ``id``), which MCP defines as
-    fire-and-forget — the caller does not expect a reply and sending one
-    anyway is a protocol violation some clients treat as fatal.
-    """
+    """Turn one JSON-RPC request into zero-or-one response."""
     if not isinstance(req, dict) or req.get("jsonrpc") != "2.0":
         return error_response(req.get("id") if isinstance(req, dict) else None,
                       E_INVALID_REQ, "Invalid JSON-RPC 2.0 request")
@@ -114,10 +107,7 @@ def dispatch(req: Dict[str, Any], ctx: Context) -> Optional[Dict[str, Any]]:
 
     try:
         if method == "initialize":
-            # Version negotiation: we accept whatever the client offers,
-            # but advertise our own. MCP clients either accept or fall
-            # back to an older rev on their side — no need for a full
-            # matrix check here.
+            # Version negotiation: we accept whatever the client offers, but advertise our own.
             from evariste.mcp.menu import PROTOCOL
 
             result = {
@@ -179,9 +169,7 @@ def dispatch(req: Dict[str, Any], ctx: Context) -> Optional[Dict[str, Any]]:
                         "content": [{"type": "text", "text": text}],
                         "isError": True,
                     })
-                # Convention: tool handlers raise KeyError for "not found"
-                # (e.g. unknown node id) so the agent gets a clean isError
-                # frame rather than a JSON-RPC protocol error.
+                # Convention: tool handlers raise KeyError for "not found" (e.g. unknown node id) so the agent gets a clean.
                 return _ok(req_id, {
                     "content": [{"type": "text", "text": str(e)}],
                     "isError": True,
@@ -229,14 +217,7 @@ def dispatch(req: Dict[str, Any], ctx: Context) -> Optional[Dict[str, Any]]:
 
 
 def wire_frame(obj: Any) -> Any:
-    """Strip ``structuredContent`` before writing an MCP response on the wire.
-
-    In-process Python callers (:func:`call_tool` and unit tests) read
-    ``structuredContent`` directly from :func:`dispatch`, whereas MCP wire
-    transports (stdio, WebSocket, Streamable HTTP) omit ``structuredContent``
-    for tools without an ``outputSchema`` so editors and LLM harnesses read the
-    compact tabular ``content[0].text`` once instead of ingesting raw JSON.
-    """
+    """Strip ``structuredContent`` before writing an MCP response on the wire."""
     if isinstance(obj, list):
         return [wire_frame(item) for item in obj]
     if not isinstance(obj, dict):
@@ -250,12 +231,7 @@ def wire_frame(obj: Any) -> Any:
 
 @dataclass
 class ToolResult:
-    """One in-process ``tools/call``, unwrapped from its JSON-RPC envelope.
-
-    ``error`` is set when the call never reached a handler (unknown tool, bad
-    arguments); ``ok`` is false with ``content`` when the handler reported a
-    failure; otherwise ``payload`` holds the structured result.
-    """
+    """One in-process ``tools/call``, unwrapped from its JSON-RPC envelope."""
 
     ok: bool
     payload: Any = None

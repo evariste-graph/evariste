@@ -1,9 +1,4 @@
-"""project_runtimes: per-project language SDK version picks
-
-Revision ID: 0013
-Revises: 0012
-Create Date: 2026-11-12
-"""
+"""project_runtimes: per-project language SDK version picks"""
 from __future__ import annotations
 
 from typing import Sequence, Union

@@ -1,10 +1,4 @@
-"""Per-repo Live launch recipes: docs → one LLM ask → URL-test → hardcode.
-
-We read package.json / README / Procfile / etc., ask a hosted LLM once
-for the launch JSON, start the process, probe health, then save the
-recipe. ``preview.detect`` is only the fallback when no LLM key answers.
-Re-infer when a service is new, health fails, or chat says fix preview.
-"""
+"""Per-repo Live launch recipes: docs → one LLM ask → URL-test → hardcode."""
 from __future__ import annotations
 
 import asyncio
@@ -518,9 +512,7 @@ def verify_and_persist(
 ) -> Recipe:
     """URL-test a running service; hardcode cmd, port, and the health path that answered."""
     recipe.cmd = portable_cmd(recipe.cmd)
-    # Keep the deterministic port already pinned to this repo; only adopt
-    # ``port`` when the recipe had none yet so one transient port collision
-    # never drifts future runs away from the planned port.
+    # Keep the deterministic port already pinned to this repo; only adopt ``port`` when the recipe had none yet.
     if not recipe.port:
         recipe.port = port
     won = probe_health(port, health_candidates(recipe, checkout), timeout=timeout)

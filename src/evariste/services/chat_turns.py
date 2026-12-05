@@ -1,11 +1,4 @@
-"""Chat turns that outlive the request that started them.
-
-The browser names a turn before sending it. The turn runs as its own task:
-closing the tab or reloading the page drops the HTTP request, not the turn.
-Every second the streamed trace is written to the ``chat_turns`` row; the
-answer (or the error) is written when the turn ends. A reloaded page reads
-the row and carries on from there.
-"""
+"""Chat turns that outlive the request that started them."""
 from __future__ import annotations
 
 import asyncio
@@ -87,8 +80,7 @@ class TurnRecord:
 
 
 async def detached(record: TurnRecord, turn: Awaitable[Any]) -> Any:
-    """Run ``turn`` as a task of its own and wait for it. If the caller is
-    cancelled (the browser went away), the turn keeps running."""
+    """Run ``turn`` as a task of its own and wait for it."""
     task = asyncio.ensure_future(record.run(turn))
     record.task = task
     _TASKS.add(task)
@@ -97,11 +89,7 @@ async def detached(record: TurnRecord, turn: Awaitable[Any]) -> Any:
 
 
 def cancel_turn(store: Store, tenant_id: str, project_id: str, turn_id: str):
-    """Stop a running turn cleanly and mark it ``cancelled`` in the database.
-
-    Idempotent: calling cancel on an already finished/cancelled turn returns
-    its current saved row without overwriting its status.
-    """
+    """Stop a running turn cleanly and mark it ``cancelled`` in the database."""
     row = store.chat_turns.get(tenant_id, project_id, turn_id)
     if row is None:
         return None
@@ -121,9 +109,7 @@ def cancel_turn(store: Store, tenant_id: str, project_id: str, turn_id: str):
 
 
 def state_of(store: Store, tenant_id: str, project_id: str, turn_id: str):
-    """The saved turn; a ``running`` one no task holds any more is marked
-    ``interrupted``. The live trace of a turn still running here wins over
-    the last save."""
+    """The saved turn; a ``running`` one no task holds any more is marked ``interrupted``."""
     row = store.chat_turns.get(tenant_id, project_id, turn_id)
     if row is None:
         return None
@@ -150,10 +136,7 @@ def _strip_response_patches(resp: Any) -> Any:
 
 
 def active_turns(store: Store, tenant_id: str, project_id: str, limit: int = 100):
-    """Recent turns for ``project_id``, with live in-memory traces merged.
-    Finished turns drop their heavy ``trace`` and diff ``patch`` bodies in the
-    list view while keeping full answers and metadata so any device can hydrate
-    conversation history fast; ``state_of`` still returns them whole."""
+    """Recent turns for ``project_id``, with live in-memory traces merged."""
     rows = store.chat_turns.list_for_project(tenant_id, project_id, limit=limit)
     out = []
     for r in rows:

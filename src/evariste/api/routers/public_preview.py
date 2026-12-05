@@ -1,8 +1,4 @@
-"""Permanent public Live URLs: ``/p/{preview_hash}/…``.
-
-The hash is an unlisted capability token stored on the project. Anyone with
-the link can view the running preview; Launch still happens inside Évariste.
-"""
+"""Permanent public Live URLs: ``/p/{preview_hash}/…``."""
 from __future__ import annotations
 
 import asyncio

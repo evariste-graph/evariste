@@ -10,16 +10,7 @@ from typing import Any, Dict, List, Optional
 def run_scan_and_bridge(*, repo: str, server_ws: str, api_key: str,
                          no_upload: bool, scan_timeout: float,
                          repos=None) -> int:
-    """Common engine behind both ``evariste-agent`` (power-user CLI)
-    and ``evariste-mcp`` (zero-arg shim Cursor invokes).
-
-    Steps: optional scan+upload (with a watchdog so a pathological
-    repo doesn't hang Cursor's MCP boot indefinitely), then bridge
-    stdio↔WS. Pulled out into its own function because the two CLIs
-    differ only in how they get their settings (flags vs. config
-    file) — sharing the code path means a future fix to either lands
-    in both at once.
-    """
+    """Common engine behind both ``evariste-agent`` (power-user CLI) and ``evariste-mcp`` (zero-arg shim Cursor invokes)."""
     from evariste.mcp.transports.bridge import bridge_stdio_ws
 
     final_url = server_ws
@@ -35,10 +26,7 @@ def run_scan_and_bridge(*, repo: str, server_ws: str, api_key: str,
                 lambda: live.refresh(force=True)["version"],
             )
         except TimeoutError:
-            # Surface a *specific* error so the user (or their editor's
-            # MCP panel) can tell scan-timeout from auth or upload
-            # errors. Mentioning the flag in the message is critical:
-            # without it the user has no idea what knob to turn.
+            # Surface a *specific* error so the user (or their editor's MCP panel) can tell scan-timeout from auth or.
             print(
                 f"evariste: scan exceeded {scan_timeout:.0f}s — pass a "
                 f"larger --scan-timeout (or EVARISTE_SCAN_TIMEOUT) for "
@@ -51,11 +39,7 @@ def run_scan_and_bridge(*, repo: str, server_ws: str, api_key: str,
             print(f"evariste: scan/upload failed: {e}", file=sys.stderr)
             return 3
 
-        # Pin the WS URL to the version we just confirmed — avoids a
-        # race where another agent's upload bumps the tenant's
-        # "latest" between our HEAD/POST and our WS handshake.
-        # The stream keeps this workspace's graph apart from the
-        # account's other projects.
+        # Pin the WS URL to the version we just confirmed — avoids a race where another agent's upload bumps the.
         final_url = live.pinned_url()
 
     try:
@@ -69,21 +53,7 @@ def run_scan_and_bridge(*, repo: str, server_ws: str, api_key: str,
 
 
 def _with_scan_timeout(seconds: float, fn):
-    """Run ``fn()`` on a worker thread; raise ``TimeoutError`` if it
-    exceeds ``seconds``. Result returned otherwise.
-
-    Why a thread + ``Event`` instead of ``signal.SIGALRM``? Because:
-      * SIGALRM is Unix-only — Windows is a real Cursor target.
-      * The scan is pure-Python CPU work that holds the GIL most of
-        the time, so a thread "killing" us still requires cooperation
-        — but the watchdog at least *exits the process* with a clean
-        diagnostic instead of letting Cursor's MCP timeout fire with
-        an opaque error.
-
-    We daemon-thread the worker so process exit isn't blocked by the
-    AST analyzer continuing to chew through a giant repo after we've
-    already given up.
-    """
+    """Run ``fn()`` on a worker thread; raise ``TimeoutError`` if it exceeds ``seconds``."""
     import threading
 
     if seconds <= 0:
@@ -101,10 +71,7 @@ def _with_scan_timeout(seconds: float, fn):
     t.start()
     t.join(timeout=seconds)
     if t.is_alive():
-        # The worker is still chewing. We can't safely kill it (Python
-        # has no thread cancellation primitive), but we *can* return
-        # the timeout to the caller and let it ``sys.exit`` — the
-        # daemon flag means the OS reaps the worker.
+        # The worker is still chewing.
         raise TimeoutError(f"scan exceeded {seconds:.0f}s")
 
     if "error" in box:
@@ -113,18 +80,7 @@ def _with_scan_timeout(seconds: float, fn):
 
 
 def agent_main(argv: Optional[List[str]] = None) -> int:
-    """Power-user CLI for the customer-side agent.
-
-    Three-step boot:
-
-    1. Scan ``--repo`` into an in-memory Graph.
-    2. HEAD-then-POST ``/v1/scan`` against the gateway.
-    3. Bridge stdio↔WS to ``/v1/mcp/ws?version=<sha>``.
-
-    For end-users we strongly recommend ``evariste-mcp`` (zero CLI
-    args, reads ``~/.evariste/config.json``). This binary stays
-    around for debugging and for the smoke harness.
-    """
+    """Power-user CLI for the customer-side agent."""
     import os
 
     parser = argparse.ArgumentParser(

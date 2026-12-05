@@ -1,14 +1,4 @@
-"""AST address & literal extraction helpers shared across all language scanners.
-
-Captures two scan-time facts while each file's AST is already in memory:
-
-1. **Exact AST address** (``start_byte``, ``end_byte``, ``ast_kind``, ``ast_path``)
-   so every Code Graph ``Node`` maps cleanly to its concrete AST subtree across
-   Python, TypeScript/JS, Java, C#, and Dart.
-2. **Scoped string / UI text literals** (``literals``) per function/class body
-   (stopping at nested definitions so inner symbols own their own strings),
-   eliminating full-file text scans in ``recall._text_hits``.
-"""
+"""AST address & literal extraction helpers shared across all language scanners."""
 
 from __future__ import annotations
 
@@ -61,8 +51,7 @@ def python_byte_span(
     node: ast.AST,
     line_offsets: Optional[Sequence[int]],
 ) -> Tuple[Optional[int], Optional[int]]:
-    """Convert Python AST ``(lineno, col_offset, end_lineno, end_col_offset)``
-    into exact UTF-8 ``(start_byte, end_byte)`` offsets."""
+    """Convert Python AST ``(lineno, col_offset, end_lineno, end_col_offset)`` into exact UTF-8 ``(start_byte, end_byte)``."""
     if not line_offsets:
         return None, None
     lineno = getattr(node, "lineno", None)
@@ -88,8 +77,7 @@ def _clean_literal(raw: str) -> Optional[str]:
 
 
 def extract_python_literals(node: ast.AST) -> Optional[List[str]]:
-    """Extract deduplicated string constants owned directly by ``node``
-    (skipping nested defs/classes so each symbol owns its own literals)."""
+    """Extract deduplicated string constants owned directly by ``node`` (skipping nested defs/classes so each symbol owns."""
     found: List[str] = []
     seen: set = set()
 
@@ -121,8 +109,7 @@ def build_ast_path(scope_stack: Sequence[str], ast_kind: str, name: str) -> str:
 
 
 def extract_ts_literals(node: Any, source_bytes: bytes) -> Optional[List[str]]:
-    """Extract deduplicated string and JSX text literals inside a tree-sitter
-    node without descending into nested function/class declarations."""
+    """Extract deduplicated string and JSX text literals inside a tree-sitter node without descending into nested."""
     if node is None or not source_bytes:
         return None
     found: List[str] = []

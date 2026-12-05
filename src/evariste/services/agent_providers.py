@@ -1,19 +1,4 @@
-"""Minimal multi-vendor LLM HTTP clients for :mod:`agent_gateway`.
-
-Each function speaks **one** provider's REST API via ``httpx`` — no heavy
-SDKs in the gateway image.  Request / response shapes are normalized to:
-
-* ``text`` — assistant string when the model is done (no tool calls).
-* ``tool_calls`` — list of ``{"id", "name", "arguments"}`` when the model
-  wants Évariste tools executed.
-
-Callers maintain conversation state in **OpenAI chat format** (including
-``tool`` / ``tool_calls`` roles) and pass the same list to every round;
-provider-specific conversion happens inside each implementation.
-
-BYOK keys are **never** logged and should **never** be persisted — they are
-forwarded straight to the vendor's API for that HTTP request only.
-"""
+"""Minimal multi-vendor LLM HTTP clients for :mod:`agent_gateway`."""
 
 from __future__ import annotations
 
@@ -35,12 +20,7 @@ def mcp_tools_to_openai_specs(
     names: Optional[Any] = None,
     desc_cap: Optional[int] = None,
 ) -> List[ToolSpec]:
-    """Convert :class:`evariste.mcp.registry.Tool` instances to OpenAI ``tools`` JSON.
-
-    ``names`` restricts the catalog (the BYOK path must stay small).
-    Descriptions cap at :data:`evariste.mcp.registry.LLM_DESC_CAP` so we do not
-    bill eight kilobytes of docstring per tool per round.
-    """
+    """Convert :class:`evariste.mcp.registry.Tool` instances to OpenAI ``tools`` JSON."""
     from evariste.mcp.registry import LLM_DESC_CAP
 
     cap = LLM_DESC_CAP if desc_cap is None else desc_cap
@@ -67,8 +47,7 @@ def llm_tool_specs(tools: Optional[List[Any]] = None) -> List[ToolSpec]:
 
 
 def sanitize_openai_messages(raw: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
-    """Strip extra keys OpenAI rejects (e.g. ``name`` on tool rows), and turn
-    a message's ``media`` into ``image_url`` / ``file`` content parts."""
+    """Strip extra keys OpenAI rejects (e.g. ``name`` on tool rows), and turn a message's ``media`` into ``image_url`` /."""
     out: List[Dict[str, Any]] = []
     for m in raw:
         if m.get("role") == "tool":
@@ -186,16 +165,7 @@ def _openai_history_to_anthropic(
 
 
 def parse_provider_usage(payload: Dict[str, Any]) -> Dict[str, int]:
-    """Normalize the token counts a BYOK response already paid for.
-
-    OpenAI chat completions report ``usage.prompt_tokens`` and
-    ``usage.completion_tokens``. Anthropic reports ``input_tokens``
-    and ``output_tokens``; cache read and cache creation are part of
-    the prompt the next round replaces, so they are folded into the
-    input count. Gemini reports ``usageMetadata.promptTokenCount``
-    and ``candidatesTokenCount``. A body with no usage block is
-    zeros — the caller then records no saving.
-    """
+    """Normalize the token counts a BYOK response already paid for."""
     usage = payload.get("usage")
     if isinstance(usage, dict):
         if "input_tokens" in usage or "output_tokens" in usage:
@@ -229,8 +199,7 @@ def parse_provider_usage(payload: Dict[str, Any]) -> Dict[str, int]:
 
 
 def _merge_reasoning(parts: List[Dict[str, Any]], chunk: Dict[str, Any]) -> None:
-    """Fold one streamed ``reasoning_details`` chunk into ``parts``: chunks
-    with the same index are one block whose text arrives in pieces."""
+    """Fold one streamed ``reasoning_details`` chunk into ``parts``: chunks with the same index are one block whose text."""
     idx = chunk.get("index")
     block = next((p for p in parts if p.get("index") == idx and p.get("type") == chunk.get("type")), None)
     if block is None or idx is None:
@@ -246,11 +215,7 @@ def _merge_reasoning(parts: List[Dict[str, Any]], chunk: Dict[str, Any]) -> None
 async def _read_openai_stream(
     resp: httpx.Response, on_delta: Optional[OnDelta],
 ) -> Dict[str, Any]:
-    """Rebuild a chat completion from its server-sent events (OpenRouter).
-
-    Text and reasoning deltas go to ``on_delta(kind, text)`` as they arrive;
-    the returned dict has the non-streamed shape (``choices`` + ``usage``).
-    """
+    """Rebuild a chat completion from its server-sent events (OpenRouter)."""
     text: List[str] = []
     calls: Dict[int, Dict[str, Any]] = {}
     reasoning: List[Dict[str, Any]] = []
@@ -315,11 +280,7 @@ async def complete_openai(
     on_delta: Optional[OnDelta] = None,
     openrouter: bool = False,
 ) -> Tuple[Optional[str], List[Dict[str, Any]], Dict[str, int]]:
-    """One chat completion on an OpenAI-shaped API.
-
-    ``openrouter``: the reply streams (``on_delta``), carries its cost in
-    USD, and takes OpenRouter's one reasoning setting for every vendor.
-    """
+    """One chat completion on an OpenAI-shaped API."""
     url = base_url.rstrip("/") + "/chat/completions"
     payload: Dict[str, Any] = {"model": model, "messages": messages}
     headers = {"Authorization": f"Bearer {api_key}"}
@@ -388,12 +349,7 @@ async def complete_openai(
 async def _read_anthropic_stream(
     resp: httpx.Response, on_delta: Optional[OnDelta],
 ) -> Dict[str, Any]:
-    """Rebuild a Messages response from its server-sent events.
-
-    Text and thinking deltas go to ``on_delta(kind, text)`` as they
-    arrive; the returned dict has the non-streamed shape
-    (``content`` blocks + ``usage``).
-    """
+    """Rebuild a Messages response from its server-sent events."""
     blocks: Dict[int, Dict[str, Any]] = {}
     partial_json: Dict[int, str] = {}
     usage: Dict[str, int] = {"input_tokens": 0, "output_tokens": 0}
@@ -449,13 +405,7 @@ _CACHE = {"type": "ephemeral"}
 
 
 def _mark_cache(payload: Dict[str, Any]) -> None:
-    """Put cache breakpoints on the tools, the system prompt and the newest turn.
-
-    Each tool round resends the whole conversation. With a breakpoint
-    on the last message, the next round reads everything before it
-    from Anthropic's prompt cache at a tenth of the input price.
-    Anthropic allows four breakpoints; this uses at most three.
-    """
+    """Put cache breakpoints on the tools, the system prompt and the newest turn."""
     tools = payload.get("tools")
     if tools:
         tools[-1]["cache_control"] = _CACHE
@@ -502,10 +452,7 @@ async def complete_anthropic(
         "messages": anth_msgs,
         "stream": True,
     }
-    # Claude 4.7+ only takes adaptive thinking, steered by effort, and
-    # rejects ``temperature``; ``temperature`` is accepted for the
-    # signature only. Thinking text is omitted unless ``display`` asks
-    # for the summary.
+    # Claude 4.7+ only takes adaptive thinking, steered by effort, and rejects ``temperature``; ``temperature``.
     del temperature
     if thinking:
         payload["thinking"] = {"type": "adaptive", "display": "summarized"}

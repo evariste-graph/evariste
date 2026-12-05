@@ -1,12 +1,4 @@
-"""Developer checkouts mirrored into a dashboard project.
-
-A linked ``evariste-mcp`` uploads its single-repo snapshot as usual,
-then calls :func:`merge_repo_upload`. The project's graph keeps every
-other repo; only the linked repo's nodes are swapped, the frontend and
-backend are linked again, and the result lands on the project stream
-so the PM's map reloads. :data:`PRESENCE` tracks which developers have
-a socket open on the project, for the dashboard's Live chip.
-"""
+"""Developer checkouts mirrored into a dashboard project."""
 from __future__ import annotations
 
 import hashlib
@@ -31,12 +23,7 @@ class MergeResult:
 
 
 def _fingerprints(graph: Graph, repo: str) -> Dict[str, str]:
-    """What each of ``repo``'s nodes *is*, ignoring where it sits.
-
-    Local uploads carry no file text, so this is the node's serialized
-    shape without positions, plus its body length and what it calls:
-    a moved function is unchanged, an edited one is not.
-    """
+    """What each of ``repo``'s nodes *is*, ignoring where it sits."""
     calls: Dict[str, List[str]] = {}
     for e in graph.edges:
         calls.setdefault(e.source, []).append(f"{e.kind}:{e.target}")
@@ -55,8 +42,7 @@ def _fingerprints(graph: Graph, repo: str) -> Dict[str, str]:
 
 
 def _without_repo(graph: Graph, repo: str) -> Tuple[Graph, Dict[str, str]]:
-    """``graph`` minus ``repo``'s nodes and every edge touching them,
-    plus the fingerprints of the removed nodes."""
+    """``graph`` minus ``repo``'s nodes and every edge touching them, plus the fingerprints of the removed nodes."""
     kept = Graph()
     before = _fingerprints(graph, repo)
     for nid, node in graph.nodes.items():
@@ -71,11 +57,7 @@ def _without_repo(graph: Graph, repo: str) -> Tuple[Graph, Dict[str, str]]:
 
 def merge_repo_upload(store: Store, tenant_id: str, project_id: str,
                       version: str, repo: str) -> Optional[MergeResult]:
-    """Fold the uploaded single-repo snapshot ``version`` into the project.
-
-    Returns ``None`` when the upload is unknown. Raises ``ValueError``
-    when ``repo`` is not attached to the project.
-    """
+    """Fold the uploaded single-repo snapshot ``version`` into the project."""
     from evariste.scanner.engine import _apply_repo_namespace
     from evariste.services.scanning import _merge_into, _snapshot_composite
 
@@ -108,8 +90,7 @@ def merge_repo_upload(store: Store, tenant_id: str, project_id: str,
 
 def publish_edit(tenant_id: str, project_id: str, result: MergeResult, *,
                  who: Optional[str], repo: str, branch: Optional[str]) -> None:
-    """Light what changed. Only a handful of files fit in the path line;
-    the node ids carry the whole change."""
+    """Light what changed."""
     BUS.publish(tenant_id, project_id, {
         "type": "edit",
         "tool": "live_link",
@@ -185,12 +166,7 @@ def _ids_in(arguments: Dict[str, Any]) -> List[str]:
 
 
 class LinkedSession:
-    """One editor socket from a checkout that ran ``evariste link``.
-
-    The socket's graph is the developer's own upload (plain ids); the
-    project's graph prefixes them with ``owner/name::``. Tool calls are
-    re-addressed that way before they light the PM's map.
-    """
+    """One editor socket from a checkout that ran ``evariste link``."""
 
     def __init__(self, tenant_id: str, project_id: str, repo: str,
                  who: Optional[str], branch: Optional[str], key: str) -> None:
@@ -224,8 +200,7 @@ class LinkedSession:
         PRESENCE.leave(self.tenant_id, self.project_id, self.key)
 
     def note(self, msg: Dict[str, Any]) -> None:
-        """Publish a ``focus`` event for a ``tools/call`` (or the bridge's
-        note about a tool it answered locally)."""
+        """Publish a ``focus`` event for a ``tools/call`` (or the bridge's note about a tool it answered locally)."""
         params = msg.get("params") or {}
         tool = str(params.get("name") or "")
         if not tool:

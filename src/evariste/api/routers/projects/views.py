@@ -208,23 +208,7 @@ def project_graph(
     auth: Tuple[Tenant, Optional[str]] = Depends(_user_dep),
     store: Store = Depends(_get_store),
 ) -> ProjectGraph:
-    """Return the latest tenant graph, filtered to repos in this project.
-
-    Resolution:
-
-    1. Validate the project belongs to the caller's tenant (404
-       otherwise).
-    2. Fetch the attached repos — their ``name`` field is the
-       workspace-scan ``repo=...`` tag.
-    3. Load the latest snapshot (``store.snapshots.latest`` → version
-       → ``store.snapshots.load_graph``). If there's no snapshot yet, return
-       an empty graph with ``version=None`` so the frontend can
-       render "run ``evariste agent`` to populate this".
-    4. Filter: keep nodes whose ``repo`` tag is in the project set
-       (OR whose ``repo`` is None AND the project set is {None} —
-       i.e. a single-repo scan with no namespacing).
-    5. Keep edges whose endpoints survived the node filter.
-    """
+    """Return the latest tenant graph, filtered to repos in this project."""
     tenant, _ = auth
     project = store.projects.get(tenant.id, project_id)
     if project is None:
@@ -232,10 +216,7 @@ def project_graph(
     repos = store.repos.list_for_project(tenant.id, project_id)
     repo_tags = {r.name for r in repos}
 
-    # The built-in Évariste project is not a GitHub clone. Its graph
-    # lives in the on-disk example cache, tagged evariste-backend /
-    # evariste-frontend, so it still draws when this tenant has
-    # never connected a provider.
+    # The built-in Évariste project is not a GitHub clone.
     from evariste.services.example_project import resolve_view
     example = resolve_view(project)
     if example is not None:
@@ -255,15 +236,11 @@ def project_graph(
 
     graph = store.snapshots.load_graph(tenant.id, meta.version)
     if graph is None:
-        # Snapshot meta exists but payload fetch failed — treat as
-        # "no graph yet" from the frontend's POV; the audit log
-        # will tell us why on the backend.
+        # Snapshot meta exists but payload fetch failed — treat as "no graph yet" from the frontend's POV; the audit.
         return ProjectGraph(version=meta.version, repos=sorted(repo_tags))
 
     stored = store.annotations.list(tenant.id, meta.version)
-    # Build the filtered view.  ``filter_and_shape`` is factored
-    # out so the LLM Q&A path can reuse the same pruning logic for
-    # the context block it feeds to the model.
+    # Build the filtered view.
     return filter_and_shape(
         graph, repo_tags, snapshot_version=meta.version,
         annotations=memory_for_view(graph, stored=stored),

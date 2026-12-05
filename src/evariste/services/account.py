@@ -72,8 +72,7 @@ def _models(rows) -> List[ModelUsage]:
 
 def usage_report(store: Store, tenant_id: str, *, days: int = 30,
                  now: Optional[float] = None) -> UsageReport:
-    """Tokens of every turn whoever paid for them, and what the chat edited,
-    over ``days`` UTC days ending today."""
+    """Tokens of every turn whoever paid for them, and what the chat edited, over ``days`` UTC days ending today."""
     today = int(now if now is not None else time.time()) // DAY * DAY
     since, until = today - (days - 1) * DAY, today + DAY
     names = {row["id"]: row["name"] for row in store.projects.list(tenant_id)}

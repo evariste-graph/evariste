@@ -1,8 +1,4 @@
-"""Server-side ground-truth episode memory and taxonomy of code changes.
-
-Records the trajectory from an initial ``recall`` query through MCP tool calls
-to the post-edit ``rescan`` graph diff, without writing files to client repos.
-"""
+"""Server-side ground-truth episode memory and taxonomy of code changes."""
 from __future__ import annotations
 
 import hashlib

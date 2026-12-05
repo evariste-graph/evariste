@@ -1,13 +1,4 @@
-"""Point inter-service env URLs at this project's Live apps.
-
-Sealed Secrets and repo config defaults often hold production hosts
-(``https://admin.example.com``) or fixed developer localhost ports
-(``http://localhost:5100/``, ``http://localhost:4300/``). Under Live every
-service runs on its Évariste port and public ``/p/{hash}/`` path; those URLs
-must become the sibling's Live address (``http://127.0.0.1:{port}`` for
-backends, ``/p/{hash}/{slug}/`` for frontends) so
-microservices and back↔front redirects reach each other.
-"""
+"""Point inter-service env URLs at this project's Live apps."""
 from __future__ import annotations
 
 import os
@@ -457,11 +448,7 @@ def annotate_vars(
     *,
     links: Optional[List[Dict[str, str]]] = None,
 ) -> Dict[str, str]:
-    """Mutate each app's ``vars`` rows: set ``live_service`` / ``live_url``.
-
-    Returns ``{var_name: live_url}`` for every URL that still had a non-Live
-    value so ``build_view`` can auto-seal them and alert the user.
-    """
+    """Mutate each app's ``vars`` rows: set ``live_service`` / ``live_url``."""
     auto_sealed: Dict[str, str] = {}
     for app in apps:
         repo = str(app.get("repo") or "")

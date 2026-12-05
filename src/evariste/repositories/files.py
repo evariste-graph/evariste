@@ -15,9 +15,7 @@ class ChatFileRepository(Repository):
 
     def put(self, tenant_id: str, *, project_id: Optional[str], name: str, kind: str,
             mime: str, data: bytes, quota: int) -> ChatFile:
-        """Store ``data``, or return the row that already holds these bytes.
-        When the account would pass ``quota`` bytes, the files used longest
-        ago are deleted first, so the account never holds more than ``quota``."""
+        """Store ``data``, or return the row that already holds these bytes."""
         digest = hashlib.sha256(data).hexdigest()
         tenant = ChatFile.tenant_id == tenant_id
         with self.db.session() as s:

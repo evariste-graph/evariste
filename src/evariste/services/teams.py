@@ -1,10 +1,4 @@
-"""Who may do what on a project.
-
-The account (tenant) is the team account. Its owners (admins) and API keys
-(``user_id`` None) hold every right. Anyone else is a ``member`` who reaches
-only the projects they were invited to, with that project's role, its
-push-to-default right and its branch patterns.
-"""
+"""Who may do what on a project."""
 from __future__ import annotations
 
 import fnmatch
@@ -78,8 +72,7 @@ def require_project_access(store: Store, tenant_id: str, user_id: Optional[str],
 
 def require_branch(access: Access, branch: Optional[str], *, default_branch: Optional[str] = None,
                    pushing: bool = False) -> None:
-    """Refuse work on a branch the member may not use, and a push onto the
-    default branch without ``can_push_main``."""
+    """Refuse work on a branch the member may not use, and a push onto the default branch without ``can_push_main``."""
     if access.level == "owner":
         return
     if pushing and branch and default_branch and branch == default_branch and not access.can_push_main:
@@ -105,9 +98,7 @@ class InviteResult:
 def invite(store: Store, tenant_id: str, inviter_id: Optional[str], email: str,
            project_ids: Sequence[str], *, role: str, can_push_main: bool,
            branches: Sequence[str]) -> InviteResult:
-    """Give ``email`` these projects of the account and, when they have no
-    sign-in yet, email them a link to join. Someone already in the account
-    just gains the projects."""
+    """Give ``email`` these projects of the account and, when they have no sign-in yet, email them a link to join."""
     email = email.strip().lower()
     names = {p["id"]: p["name"] for p in store.projects.list(tenant_id)}
     missing = [p for p in project_ids if p not in names]
@@ -165,8 +156,7 @@ def _grant(row: Any, project_name: str) -> Dict[str, Any]:
 
 
 def people_in_account(store: Store, tenant_id: str) -> List[Dict[str, Any]]:
-    """Everyone in the team account: the admins, then each member with the
-    projects they reach and what they may do on each."""
+    """Everyone in the team account: the admins, then each member with the projects they reach and what they may do on each."""
     users = {u.id: u for u in store.users.list(tenant_id)}
     by_email = {u.email: u for u in users.values()}
     names = {p["id"]: p["name"] for p in store.projects.list(tenant_id)}
@@ -190,8 +180,7 @@ def people_in_account(store: Store, tenant_id: str) -> List[Dict[str, Any]]:
 
 def people_on_project(store: Store, tenant_id: str, project_id: str,
                       presence: Sequence[Dict[str, Any]] = ()) -> List[Dict[str, Any]]:
-    """Everyone who can reach the project, what they may do, and whether they
-    are working on it now (an editor linked, or a chat turn in the last hour)."""
+    """Everyone who can reach the project, what they may do, and whether they are working on it now (an editor linked, or a."""
     import time
 
     users = {u.id: u for u in store.users.list(tenant_id)}

@@ -7,24 +7,10 @@ import sys
 from typing import List, Optional
 
 # Two console scripts get installed by the API-product ``pyproject.toml``:
-#
-#   evariste-server   →  the hosted gateway (we deploy this to Fly.io)
-#   evariste-agent    →  the customer-side binary (we PyInstall this)
-#
-# Both are intentionally tiny in v0 — they reuse the existing MCP
-# transport machinery so we have something runnable end-to-end before
-# Phase 1's multi-tenant refactor lands. Each function carries a
-# ``TODO: Phase N`` block listing what graduates from "stub" to
-# "production" at the next milestone.
 
 
 def server_main(argv: Optional[List[str]] = None) -> int:
-    """Boot the API gateway (``evariste-server``).
-
-    ``--tenants-db`` (or ``EVARISTE_TENANTS_DB``) runs hosted multi-tenant
-    mode; without it the gateway serves the in-process graph for local dev.
-    Flags override the ``EVARISTE_*`` settings in :mod:`evariste.api.settings`.
-    """
+    """Boot the API gateway (``evariste-server``)."""
     import uvicorn
 
     from evariste.api.app import create_app

@@ -1,9 +1,4 @@
-"""initial schema
-
-Revision ID: 0001
-Revises: 
-Create Date: 2026-10-29 08:32:56.494146
-"""
+"""initial schema"""
 from __future__ import annotations
 
 from typing import Sequence, Union

@@ -1,12 +1,4 @@
-"""A project's git versions: branches per repo, and which branch the chat,
-the graph and Live are on.
-
-The chat works in the project checkout; the graph and Live follow it
-unless pinned to another branch (:mod:`evariste.services.views`). Every
-change ends with Évariste's check: when what the graph reads changed it
-is rebuilt and the frontend calls that no longer reach a route are
-listed; when what Live runs changed, a running Live restarts on it.
-"""
+"""A project's git versions: branches per repo, and which branch the chat, the graph and Live are on."""
 
 from __future__ import annotations
 
@@ -102,8 +94,7 @@ def get_git(
     auth: Tuple[Tenant, Optional[str]] = Depends(_user_dep),
     store: Store = Depends(_get_store),
 ) -> GitState:
-    """Each repo's branches as last fetched (the remote is asked only with
-    ``refresh``) and the branch the chat, the graph and Live are on."""
+    """Each repo's branches as last fetched (the remote is asked only with ``refresh``) and the branch the chat, the graph."""
     from evariste.services.repo_workspace import clear_clone_failures, ensure_workspace
 
     tenant, _ = auth
@@ -126,9 +117,7 @@ _drawing_lock = threading.Lock()
 
 
 def _draw_if_behind(tenant_id: str, project_id: str, store: Store, session) -> bool:
-    """A graph that is not the code its branches hold (a first import, repos
-    moved by hand) is redrawn from them in the background; it is never shown
-    as if it were. True while that runs."""
+    """A graph that is not the code its branches hold (a first import, repos moved by hand) is redrawn from them in the."""
     from evariste.services.views import fingerprint
 
     key = f"{tenant_id}/{project_id}"
@@ -190,8 +179,7 @@ def git_pull(
     auth: Tuple[Tenant, Optional[str]] = Depends(_user_dep),
     store: Store = Depends(_get_store),
 ) -> GitMoveResult:
-    """Bring each repo's branches to the remote's latest: the chat's
-    (fast-forward only) and the ones the graph or Live are pinned to."""
+    """Bring each repo's branches to the remote's latest: the chat's (fast-forward only) and the ones the graph or Live are."""
     tenant, _ = auth
     session = _session(tenant.id, project_id, store)
     targets = _targets(session, body.repo)
@@ -248,8 +236,7 @@ def git_push(
     auth: Tuple[Tenant, Optional[str]] = Depends(_user_dep),
     store: Store = Depends(_get_store),
 ) -> GitMoveResult:
-    """Push each repo's current branch to origin. The default branch is
-    included when this member may push it."""
+    """Push each repo's current branch to origin."""
     from evariste.services.repo_workspace import _current_branch, _default_branch, push_head
     from evariste.services.teams import require_branch, require_project_access
 
@@ -371,8 +358,7 @@ def _view(session, targets, body: GitView) -> List[GitMoveRepo]:
 
 def _apply(tenant_id: str, project_id: str, store: Store, session,
            change: Callable[[], List[GitMoveRepo]], targets) -> GitMoveResult:
-    """Run ``change`` on ``targets``, then rebuild the graph if what it reads
-    moved, and restart the Live apps of the targets whose code moved."""
+    """Run ``change`` on ``targets``, then rebuild the graph if what it reads moved, and restart the Live apps of the."""
     from evariste.services.git_versions import validate
     from evariste.services.repo_workspace import rescan_workspace
     from evariste.services.views import fingerprint
@@ -405,8 +391,7 @@ def _apply(tenant_id: str, project_id: str, store: Store, session,
 
 
 def _graph_behind(session, store: Store, tenant_id: str, project_id: str) -> bool:
-    """The graph was not built from the commits it should show now: a first
-    import, or repos moved outside these routes (the chat, a terminal)."""
+    """The graph was not built from the commits it should show now: a first import, or repos moved outside these routes."""
     from evariste.services.git_versions import graph_sources
     from evariste.services.repo_workspace import _read_head_sha
     from evariste.services.views import paths
@@ -419,9 +404,7 @@ def _graph_behind(session, store: Store, tenant_id: str, project_id: str) -> boo
 
 def _restart_preview(tenant_id: str, project_id: str, store: Store, session, graph,
                      repos: List[str]) -> bool:
-    """The running Live apps of ``repos`` start again on their new code: a
-    branch change can change dependencies a watching dev server would not
-    pick up. The other apps keep running."""
+    """The running Live apps of ``repos`` start again on their new code: a branch change can change dependencies a watching."""
     from evariste.services.preview import current
     from evariste.services.views import run_live
 

@@ -1,87 +1,38 @@
-"""Customer-side scan + upload helpers for ``evariste-agent``.
-
-This module sits on the *agent* side of the wire (i.e. it runs on the
-customer's machine, alongside Cursor / Claude Desktop). It owns:
-
-1. Scanning a local repo into the in-memory call graph.
-2. Computing the canonical content hash (``version``) of that graph.
-3. Asking the gateway "do you already have this version?" via
-   ``HEAD /v1/scan`` — and skipping the upload if so. This is the
-   "cheap reconnect" path: a Cursor restart or an MCP re-init does
-   *zero* network bytes beyond the ~150-byte HEAD on a quiet repo.
-4. Uploading the serialized graph via ``POST /v1/scan`` if the
-   gateway's missing it.
-
-We deliberately keep this module **client-only**: no fastapi, no
-uvicorn, no pydantic. That keeps the eventual PyInstaller bundle
-small (~15 MB instead of ~80 MB) and means the customer-facing
-binary doesn't ship the gateway code we'd rather keep server-side.
-"""
+"""Customer-side scan + upload helpers for ``evariste-agent``."""
 
 from __future__ import annotations
 
 import json
 import sys
 from typing import Any, Dict, List, Optional, Sequence, Tuple
-# NOTE: urlparse/urlunparse were used only by ``_ws_url_to_http_base``,
-# which now lives in :mod:`.config`.  Imports dropped as part of the
-# layer-violation cleanup.
+# NOTE: urlparse/urlunparse were used only by ``_ws_url_to_http_base``, which now lives in :mod:`.config`.
 
 
-# --------------------------------------------------------------------------- #
-# URL plumbing                                                                #
-# --------------------------------------------------------------------------- #
-# Re-exported from :mod:`.config` under the old private name so the
-# single internal use-site (line ~154 below) and any out-of-tree
-# importers keep working.  The real definition moved to config.py so
-# ``auto_trace`` and ``coding_agent`` could stop importing from this
-# agent-tier module (that import closed a layer violation flagged by
-# the self-scan).
+# URL plumbing
 from evariste.core.config import ws_url_to_http_base as _ws_url_to_http_base
 
 
-# --------------------------------------------------------------------------- #
-# Graph serialization                                                         #
-# --------------------------------------------------------------------------- #
+# Graph serialization
 def upload_sources() -> bool:
-    """Whether uploads carry the scanned file text (on unless
-    ``EVARISTE_UPLOAD_SOURCE=0``). Without it the hosted ``excerpt``
-    has nothing to show and agents fall back to reading files."""
+    """Whether uploads carry the scanned file text (on unless ``EVARISTE_UPLOAD_SOURCE=0``)."""
     import os
 
     return os.environ.get("EVARISTE_UPLOAD_SOURCE", "1").strip().lower() not in {"0", "false", "no", "off"}
 
 
 def _scan_repo_to_payload(repo_path: str, graph: Any = None) -> Dict[str, Any]:
-    """Run the AST analyzer over ``repo_path`` and emit the upload payload.
-
-    We import lazily so a ``--no-upload`` agent run never pays the cost
-    of pulling the analyzer module tree (relevant for a PyInstaller
-    bundle: ~30 MB of dependent stdlib touched on first import).
-
-    The serialized shape is exactly what the gateway's
-    :func:`evariste.graph.digest.canonical_version` hashes — same
-    function on both sides, identical bytes either way.
-    """
+    """Run the AST analyzer over ``repo_path`` and emit the upload payload."""
     from evariste.scanner.cache import serialize_graph
     from evariste.scanner.engine import Graph, scan as _scan
 
-    # A fresh Graph per call: the MCP shim rescans in-process, and a
-    # shared one would keep functions that were deleted since. A caller
-    # that wants the graph afterwards passes its own empty one.
+    # A fresh Graph per call: the MCP shim rescans in-process, and a shared one would keep functions that were.
     graph = Graph() if graph is None else graph
     _scan(repo_path, graph=graph)
     return serialize_graph(graph, sources=upload_sources())
 
 
 def _scan_workspace_to_payload(repos: List[tuple], graph: Any = None) -> Dict[str, Any]:
-    """Scan several checkouts into one namespaced graph.
-
-    Each pair is ``(repo_name, path)``. Node ids become
-    ``{repo_name}::{qname}`` so two trees that both contain
-    ``utils.helper`` do not collide — the product-manager sandbox
-    is the first caller, but any multi-root workspace can use this.
-    """
+    """Scan several checkouts into one namespaced graph."""
     from evariste.scanner.cache import serialize_graph
     from evariste.scanner.engine import Graph, scan as _scan
 
@@ -92,20 +43,13 @@ def _scan_workspace_to_payload(repos: List[tuple], graph: Any = None) -> Dict[st
 
 
 def _payload_version(payload: Dict[str, Any]) -> str:
-    """Compute the canonical version hash, matching the server's logic.
-
-    Imported from the server package only because that's where the
-    canonical implementation lives — the function is ~5 lines of pure
-    json+hashlib so importing it doesn't pull in fastapi.
-    """
+    """Compute the canonical version hash, matching the server's logic."""
     from evariste.graph.digest import canonical_version
 
     return canonical_version(payload)
 
 
-# --------------------------------------------------------------------------- #
-# HEAD-then-POST upload                                                       #
-# --------------------------------------------------------------------------- #
+# HEAD-then-POST upload
 def scan_and_upload(
     *,
     repo_path: str,
@@ -118,22 +62,7 @@ def scan_and_upload(
     graph: Any = None,
     allow_offline: bool = False,
 ) -> str:
-    """Scan ``repo_path``, ensure the gateway has it, return the version.
-
-    ``graph``, when given, is an empty :class:`~evariste.graph.model.Graph`
-    the scan fills, so the caller keeps the local graph (with file
-    text on disk) after the upload.
-
-    Returns the canonical version hash on success. The caller is
-    expected to thread that hash into the WS handshake's ``?version=``
-    query so the gateway pins the connection to the snapshot we just
-    confirmed.
-
-    Raises on any failure: missing dependency (``httpx``), HTTP error,
-    hash mismatch, network timeout. The CLI catches and prints to
-    stderr — bridge_stdio_ws never starts in those cases, so the
-    editor sees a clean stdio close rather than a half-broken MCP.
-    """
+    """Scan ``repo_path``, ensure the gateway has it, return the version."""
     try:
         import httpx
     except ImportError as e:   # pragma: no cover — install hygiene
@@ -177,16 +106,12 @@ def scan_and_upload(
 
             if head.status_code == 200:
                 # Server already has this snapshot — skip upload entirely.
-                # This is the hot path for a Cursor restart / MCP re-init
-                # on an unchanged repo: ~one TLS round-trip and we're done.
                 print("evariste-agent: gateway has snapshot — skipping upload.",
                       file=sys.stderr)
                 return version
 
             if head.status_code == 404:
-                # Server doesn't have it — upload now. We send the version
-                # both as a header (so the server can verify) and let the
-                # server compute its own to cross-check.
+                # Server doesn't have it — upload now.
                 up_headers = dict(headers)
                 up_headers["X-Evariste-Version"] = version
                 if stream:
@@ -220,10 +145,7 @@ def scan_and_upload(
                     if stats is not None:
                         stats["uploaded"] = True
                     meta = resp.json()
-                    # Defensive: if the server hashed something different,
-                    # bail loudly. This shouldn't happen because both sides
-                    # run identical canonical_version, but a JSON encoding
-                    # divergence (e.g. NaN handling) would surface here.
+                    # Defensive: if the server hashed something different, bail loudly.
                     if meta.get("version") != version:
                         raise RuntimeError(
                             f"version mismatch: client={version}, "
@@ -241,10 +163,7 @@ def scan_and_upload(
                     )
                     return version
 
-                # Any other status is fatal. Print the body so the user
-                # can see "subscription_inactive" / "invalid_api_key" /
-                # rate-limit messages without having to enable verbose
-                # logging.
+                # Any other status is fatal.
                 raise RuntimeError(
                     f"upload failed: HTTP {resp.status_code}: {resp.text}"
                 )
@@ -267,9 +186,7 @@ def scan_and_upload(
                 )
                 return version
 
-            # Unknown status — surface it verbatim. We don't try to be
-            # clever about partial responses; the agent's job is to fail
-            # fast and let the customer's logs tell the story.
+            # Unknown status — surface it verbatim.
             raise RuntimeError(
                 f"HEAD /v1/scan returned unexpected status "
                 f"{head.status_code}: {head.text}"
@@ -287,15 +204,9 @@ def scan_and_upload(
         raise
 
 
-# --------------------------------------------------------------------------- #
-# Live rescans (MCP ``rescan`` tool + file watcher)                           #
-# --------------------------------------------------------------------------- #
+# Live rescans (MCP ``rescan`` tool + file watcher)
 def source_fingerprint(paths: Sequence[str]) -> str:
-    """Hash of (path, mtime, size) for every file the scanner would read.
-
-    Cheap enough to poll every few seconds: one ``stat`` per source
-    file, same skip rules as the scan (no ``node_modules``, ``.venv``…).
-    """
+    """Hash of (path, mtime, size) for every file the scanner would read."""
     import hashlib
     import os
     from pathlib import Path
@@ -315,11 +226,7 @@ def source_fingerprint(paths: Sequence[str]) -> str:
 
 
 def workspace_stream(paths: Sequence[str]) -> str:
-    """Stable id of one local workspace: ``local:<hash of its roots>``.
-
-    The gateway keeps one "latest graph" per stream, so two editor
-    windows on two repos never swap each other's graph.
-    """
+    """Stable id of one local workspace: ``local:<hash of its roots>``."""
     import hashlib
     import os
 
@@ -328,13 +235,7 @@ def workspace_stream(paths: Sequence[str]) -> str:
 
 
 class LiveScanner:
-    """Keeps the gateway's snapshot in step with the files on disk.
-
-    ``refresh()`` rescans only when the source fingerprint moved (or
-    when forced), uploads when the gateway lacks that version, and
-    reports what changed. One lock serialises the ``rescan`` tool and
-    the watcher thread so two scans never overlap.
-    """
+    """Keeps the gateway's snapshot in step with the files on disk."""
 
     def __init__(self, *, repo_path: str, ws_url: str, api_key: str,
                  repos: Optional[Sequence[Tuple[str, str]]] = None) -> None:
@@ -347,9 +248,7 @@ class LiveScanner:
         self.version: Optional[str] = None
         self.fingerprint: Optional[str] = None
         self.scanned_at: Optional[float] = None
-        # The last scanned graph. The bridge answers source-bearing tools
-        # (excerpt, trace, pinpoint) from it, because the gateway holds
-        # no file text for a local workspace.
+        # The last scanned graph.
         self.graph: Any = None
         self._lock = threading.Lock()
         # ``evariste link`` in this checkout: each new version is merged
@@ -385,8 +284,7 @@ class LiveScanner:
         return url
 
     def _sync_link(self, version: str) -> None:
-        """Merge ``version`` into the linked project. A failure is logged,
-        not raised: the developer's own MCP session must keep working."""
+        """Merge ``version`` into the linked project."""
         if not self.link or version == self.synced:
             return
         from evariste.runtime.live_link import current_branch, sync

@@ -54,14 +54,7 @@ async def ask_project(
     auth: Tuple[Tenant, Optional[str]] = Depends(_user_dep),
     store: Store = Depends(_get_store),
 ) -> AskResponse:
-    """One agent turn on this project: the graph brief as system context,
-    the graph tools, and file tools in a fresh checkout branch.
-
-    With ``turn_id`` the turn is saved as it runs and finishes even if
-    this request drops (a reload, a closed tab).
-
-    A user's own LLM key is forwarded to the provider and never stored.
-    """
+    """One agent turn on this project: the graph brief as system context, the graph tools, and file tools in a fresh."""
     if not body.turn_id:
         return await _ask(project_id, body, auth, store, None)
     tenant, _ = auth
@@ -100,8 +93,7 @@ def list_chat_turns(
     auth: Tuple[Tenant, Optional[str]] = Depends(_user_dep),
     store: Store = Depends(_get_store),
 ) -> List[ChatTurnState]:
-    """Recent turns for this project so any device or reloaded tab can restore
-    full conversation history and pick up running jobs."""
+    """Recent turns for this project so any device or reloaded tab can restore full conversation history and pick up."""
     tenant, _ = auth
     rows = active_turns(store, tenant.id, project_id, limit=limit)
     return [_turn_state(row) for row in rows]
@@ -318,8 +310,7 @@ async def _ask(
 
 def _command_reply(body: AskRequest, store: Store, tenant_id: str, user_id: Optional[str],
                    project_id: str) -> Optional[AskResponse]:
-    """Push or preview asked in plain words runs here, like its button:
-    no model, no change map. ``None`` when the message is a turn."""
+    """Push or preview asked in plain words runs here, like its button: no model, no change map."""
     from evariste.services import chat_commands
     from evariste.services.preview import current as preview_current
     from evariste.services.repo_workspace import ensure_workspace

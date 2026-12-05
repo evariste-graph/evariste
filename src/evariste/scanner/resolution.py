@@ -1,11 +1,4 @@
-"""Passes that run once every file of a scan has been visited.
-
-A visitor sees one file, so some call targets stay as placeholders: a name
-imported through a package re-export, a method a base class or mixin
-defines, a FastAPI dependency alias declared in another module. These
-passes settle them against the whole graph, then drop what still points
-nowhere. :func:`evariste.scanner.engine.scan` runs them in order.
-"""
+"""Passes that run once every file of a scan has been visited."""
 
 from __future__ import annotations
 
@@ -26,8 +19,7 @@ _MAX_STRUCTURAL = 3  # more classes matching a Protocol's methods is ambiguous
 
 
 def repoint(graph: Graph, new_target: Callable[[Edge], Optional[str]]) -> int:
-    """Rebuild the edge list, moving each edge for which ``new_target``
-    returns another id. Returns the number of edges moved."""
+    """Rebuild the edge list, moving each edge for which ``new_target`` returns another id."""
     moved = 0
     old, graph.edges, graph._edges_by_key = graph.edges, [], {}
     for e in old:
@@ -47,9 +39,7 @@ def _unresolved(graph: Graph, e: Edge) -> bool:
 # ---- import names ---------------------------------------------------------- #
 
 def enclosing_import_prefixes(base: Path, depth: int = 3) -> List[str]:
-    """Import prefixes the scan root sits under: scanning ``repo/app`` whose
-    code says ``from app.services import x`` gives ``["app."]``. Stops at the
-    project root (the folder on ``sys.path``), which is not part of a name."""
+    """Import prefixes the scan root sits under: scanning ``repo/app`` whose code says ``from app.services import x`` gives."""
     prefixes, names, d = [], [], base
     while len(names) < depth and d.parent != d and not any(
             (d / m).exists() for m in _PROJECT_MARKERS):
@@ -60,14 +50,7 @@ def enclosing_import_prefixes(base: Path, depth: int = 3) -> List[str]:
 
 
 def link_di_aliases(graph: Graph, above: Sequence[str] = ()) -> int:
-    """Turn ``user: AdminUser`` into a call edge to ``get_admin``.
-
-    Aliases are collected per file, but the function using one usually
-    sits in another module. A use matches an alias by exact id, by trailing
-    dotted path when the scan root adds a ``src.`` style prefix the import
-    doesn't have, or without an ``above`` prefix when the scan root is
-    inside the package. Returns the number of edges added.
-    """
+    """Turn ``user: AdminUser`` into a call edge to ``get_admin``."""
     aliases, uses = graph._di_aliases, graph._di_uses
     added = 0
     if aliases:
@@ -89,15 +72,7 @@ def link_di_aliases(graph: Graph, above: Sequence[str] = ()) -> int:
 
 
 def resolve_import_roots(graph: Graph, base: Path) -> int:
-    """Re-point Python call targets whose import name differs from the node id.
-
-    Module ids are file paths from the scan root, but Python import names
-    start at the folder on ``sys.path``. Scanning above it (``src/`` layout)
-    gives ids with extra leading segments (``src.evariste.x`` for
-    ``evariste.x``); scanning inside a package gives ids missing some
-    (``services.x`` for ``app.services.x``). Without this, those imports
-    look external and get pruned. Returns the number of edges re-pointed.
-    """
+    """Re-point Python call targets whose import name differs from the node id."""
     strip: Dict[str, None] = {}
     for n in graph.nodes.values():
         if n.kind != "module" or not n.file or not n.file.endswith(".py"):
@@ -129,8 +104,7 @@ def resolve_import_roots(graph: Graph, base: Path) -> int:
 
 
 class NameIndex:
-    """Scanned nodes by import name: the exact id or one ending in ``.<name>``
-    (``src.evariste.x`` for ``evariste.x``), through re-exports."""
+    """Scanned nodes by import name: the exact id or one ending in ``.<name>`` (``src.evariste.x`` for ``evariste.x``)."""
 
     def __init__(self, graph: Graph, above: Sequence[str] = ()) -> None:
         self.graph = graph
@@ -154,8 +128,7 @@ class NameIndex:
         return cands[0] if len(cands) == 1 else None
 
     def rewrite(self, name: str, hops: int = 4) -> str:
-        """``pkg.models.User.query`` → ``pkg.models.user.User.query`` when
-        ``pkg/models/__init__.py`` re-exports ``User``."""
+        """``pkg.models.User.query`` → ``pkg.models.user.User.query`` when ``pkg/models/__init__.py`` re-exports ``User``."""
         for _ in range(hops):
             hit = self.real(name)
             if hit:
@@ -175,8 +148,7 @@ class NameIndex:
 
 
 def resolve_reexports(graph: Graph, base: Path) -> int:
-    """Re-point calls and references that go through a package's re-export.
-    Returns the number of edges re-pointed."""
+    """Re-point calls and references that go through a package's re-export."""
     if not graph._reexports:
         return 0
     idx = NameIndex(graph, enclosing_import_prefixes(base))
@@ -193,9 +165,7 @@ def resolve_reexports(graph: Graph, base: Path) -> int:
 
 
 def warn_on_scan_root(graph: Graph, base: Path, threshold: int = 5) -> None:
-    """Warn when modules import a folder that encloses the scan root
-    (``from app.x import y`` while scanning ``app/`` or below) and those
-    imports still resolve to nothing: their calls are dropped as external."""
+    """Warn when modules import a folder that encloses the scan root (``from app.x import y`` while scanning ``app/`` or."""
     above = enclosing_import_prefixes(base)
     enclosing = {p.rstrip(".").split(".")[0] for p in above}
     enclosing -= {n.id.split(".")[0] for n in graph.nodes.values()
@@ -230,8 +200,7 @@ class ClassIndex:
                 self.members.setdefault(n.parent, set()).add(n.label)
 
     def find(self, ref: str, near: str = "") -> Optional[Node]:
-        """The class ``ref`` names (by id suffix), preferring the one closest
-        to ``near`` in the package tree."""
+        """The class ``ref`` names (by id suffix), preferring the one closest to ``near`` in the package tree."""
         cands = [c for c in self.by_label.get(ref.rsplit(".", 1)[-1], [])
                  if c.id == ref or c.id.endswith("." + ref)]
         if not cands:
@@ -263,15 +232,7 @@ class ClassIndex:
 
 
 def resolve_inherited_methods(graph: Graph) -> int:
-    """Point ``Store.users.create`` call targets at the defining method.
-
-    A typed receiver gives ``<class>[.field…].<method>``, but the method
-    often lives on a base or mixin, and each field hop has its own class.
-    The class part may carry an import path (``evariste.repositories.Store``),
-    so it matches by id suffix. A module holding typed globals
-    (``BUS = ActivityBus()``) works as the container too.
-    Returns the number of edges re-pointed.
-    """
+    """Point ``Store.users.create`` call targets at the defining method."""
     classes = ClassIndex(graph)
     modules: Dict[str, List[Node]] = {}
     for n in graph.nodes.values():
@@ -305,12 +266,7 @@ def resolve_inherited_methods(graph: Graph) -> int:
 
 
 def link_protocol_implementations(graph: Graph) -> int:
-    """A call on a ``Protocol`` or ``ABC`` method also reaches the scanned
-    classes that implement it, since the caller receives one of them at run
-    time. Subclasses always count. Classes that only match the methods count
-    when the match is specific: two or more declared methods, and at most
-    :data:`_MAX_STRUCTURAL` such classes. Test classes are left out.
-    Returns the number of edges added."""
+    """A call on a ``Protocol`` or ``ABC`` method also reaches the scanned classes that implement it, since the caller."""
     classes = ClassIndex(graph)
     interfaces: Dict[str, Set[str]] = {}
     for group in classes.by_label.values():
@@ -352,9 +308,7 @@ def link_protocol_implementations(graph: Graph) -> int:
 # ---- references and cleanup ------------------------------------------------- #
 
 def link_entry_points(graph: Graph, base: Path) -> None:
-    """``evariste = "evariste.cli:main"`` (console scripts, entry points) in the
-    nearest packaging files: a ``refs`` edge from the function's module, since
-    the installer, not the code, calls it."""
+    """``evariste = "evariste.cli:main"`` (console scripts, entry points) in the nearest packaging files: a ``refs`` edge."""
     d, texts = base, []
     for _ in range(3):
         texts += [(d / f).read_text(errors="replace") for f in _PACKAGING_FILES if (d / f).is_file()]
@@ -369,8 +323,7 @@ def link_entry_points(graph: Graph, base: Path) -> None:
 
 
 def keep_resolved_refs(graph: Graph) -> None:
-    """Drop ``refs`` edges that do not land on a scanned function or class
-    (local variables, attributes, library names) and self-references."""
+    """Drop ``refs`` edges that do not land on a scanned function or class (local variables, attributes, library names) and."""
     def keep(e: Edge) -> bool:
         if e.kind != "refs":
             return True
@@ -382,8 +335,7 @@ def keep_resolved_refs(graph: Graph) -> None:
 
 
 def prune_external(graph: Graph) -> None:
-    """Drop placeholder nodes (no ``file``: call targets that never resolved)
-    and the edges that reference them, so the graph stays consistent."""
+    """Drop placeholder nodes (no ``file``: call targets that never resolved) and the edges that reference them, so the."""
     keep = {nid for nid, n in graph.nodes.items() if n.file is not None}
     graph.nodes = {k: v for k, v in graph.nodes.items() if k in keep}
     graph.edges = [e for e in graph.edges

@@ -1,9 +1,4 @@
-"""agent_episodes and diffusion_states: server-side trajectory memory and runtime diffusion
-
-Revision ID: 0014
-Revises: 0013
-Create Date: 2026-11-18
-"""
+"""agent_episodes and diffusion_states: server-side trajectory memory and runtime diffusion"""
 from __future__ import annotations
 
 from typing import Sequence, Union

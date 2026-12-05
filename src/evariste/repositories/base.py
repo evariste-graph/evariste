@@ -17,9 +17,7 @@ class Repository:
 def upsert(session: Session, model: Type[Base], rows: List[Dict[str, Any]], *,
            keys: Sequence[str], update: Iterable[str] = (),
            add: Iterable[str] = ()) -> None:
-    """``INSERT … ON CONFLICT (keys) DO UPDATE``: columns in ``update`` take the new
-    value, columns in ``add`` are incremented by it. Runs as executemany, so the
-    batch size is not bounded by SQLite's parameter limit."""
+    """``INSERT … ON CONFLICT (keys) DO UPDATE``: columns in ``update`` take the new value, columns in ``add`` are."""
     if not rows:
         return
     if session.get_bind().dialect.name == "postgresql":

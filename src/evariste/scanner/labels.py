@@ -1,32 +1,4 @@
-"""
-LLM-derived semantic labels for the call graph.
-
-Sits on top of the rule-based pattern detectors in :mod:`evariste.scanner.engine`.
-Where those answer "is this an sklearn estimator?" with deterministic yes/no
-tags, this module answers "what does this module *do*?" with a short
-free-form line — the kind of summary you'd write at the top of a code
-review. The scanner gives the agent the *shape*, this gives the agent
-the *intent*.
-
-The contract is:
-
-* **One line per node, ≤ 100 chars.** Long enough to convey purpose,
-  short enough that a 50-module skeleton with labels still fits in
-  one context-window read.
-* **Cached by content hash, keyed off the file's bytes.** Once a file
-  with a given hash has been labeled, every future repo / branch /
-  worktree containing that exact file gets the label for free. That's
-  the "Évariste gets faster the more code it sees" property — the
-  cache is content-addressed, so two unrelated repos that happen to
-  vendor the same file share a label.
-* **Plug-in backends.** Default is the Anthropic API (uses
-  ``ANTHROPIC_API_KEY``); a no-op fallback returns ``None`` so callers
-  can run the pipeline without surprises in environments without a key.
-  Test code can swap in a deterministic backend.
-
-The cache directory matches ``evariste.scanner.cache.cache_root()`` so the operator can
-clear all Évariste caches with a single ``rm -rf``.
-"""
+"""LLM-derived semantic labels for the call graph."""
 from __future__ import annotations
 
 import hashlib
@@ -39,33 +11,16 @@ from typing import Callable, List, Optional
 from evariste.graph.model import Graph, Node
 from evariste.scanner.cache import cache_root, ev_version
 
-# --------------------------------------------------------------------------- #
-# Backends.                                                                   #
-#                                                                             #
-# A backend is just ``Callable[[str], Optional[str]]`` — given a structured  #
-# prompt about a single node, return the label or None. We expose three     #
-# concrete ones: an Anthropic-API backend, a stub that always returns None, #
-# and a deterministic test backend that round-trips the prompt's first line.#
-# --------------------------------------------------------------------------- #
+# Backends.
 
 LabelBackend = Callable[[str], Optional[str]]
 
-# Default model for labeling. Cheap + fast — we don't need the smart
-# model to write a one-liner about a function. Override via
-# ``EVARISTE_LABEL_MODEL`` if you want to A/B different models.
+# Default model for labeling.
 _DEFAULT_LABEL_MODEL = "claude-haiku-4-5"
 
 
 def anthropic_backend(model: Optional[str] = None) -> LabelBackend:
-    """Production backend. Lazily imports anthropic so importing this
-    module doesn't require the package. Returns ``None`` (no label) if
-    the SDK isn't installed or the API key isn't set — calling code
-    should treat that the same as a labeling miss, not as an error.
-
-    Cost characteristics: ~1k input tokens per call (one module's API
-    surface fits easily), ~30 output tokens. With Haiku that's
-    fractions of a cent per module; the cache makes it a one-time
-    cost per (file content, model)."""
+    """Production backend."""
     if not os.environ.get("ANTHROPIC_API_KEY"):
         return null_backend
     try:
@@ -94,9 +49,7 @@ def anthropic_backend(model: Optional[str] = None) -> LabelBackend:
                 return None
             label = line[0].strip().strip(".").strip()
             if not label or len(label) > 200:
-                # 200 is a generous upper bound; we don't want a
-                # paragraph by accident. The prompt asks for ≤100, this
-                # is the hard cutoff.
+                # 200 is a generous upper bound; we don't want a paragraph by accident.
                 return label[:200] if label else None
             return label
         except Exception:
@@ -106,16 +59,12 @@ def anthropic_backend(model: Optional[str] = None) -> LabelBackend:
 
 
 def null_backend(prompt: str) -> Optional[str]:  # noqa: ARG001
-    """Backend that never produces a label. The default when no API
-    key is available — keeps the rest of the pipeline working without
-    surprises."""
+    """Backend that never produces a label."""
     return None
 
 
 def echo_first_line_backend(prompt: str) -> Optional[str]:
-    """Deterministic test backend: returns the first non-empty line of
-    the prompt (truncated). Lets tests exercise the cache and skeleton
-    rendering without making network calls or pinning model output."""
+    """Deterministic test backend: returns the first non-empty line of the prompt (truncated)."""
     for line in prompt.splitlines():
         line = line.strip()
         if line:
@@ -138,35 +87,11 @@ _SYSTEM_PROMPT = (
 )
 
 
-# --------------------------------------------------------------------------- #
-# Prompt construction.                                                        #
-#                                                                             #
-# We never hand the LLM the source code. The prompt is a structural digest   #
-# — names, signatures, docstrings, plus the rule-based pattern tags from    #
-# the static analyzer. That keeps each labeling call cheap and bounds the   #
-# model's "creativity" (it's labeling structure, not paraphrasing source).  #
-# --------------------------------------------------------------------------- #
+# Prompt construction.
 
 
 def _module_prompt(mod: Node, graph: Graph) -> str:
-    """Build a compact text prompt describing one module's surface.
-
-    Layout:
-
-        module: pkg.sub.name
-        doc: <first line of docstring or '-'>
-        patterns: registry, web_router
-
-        classes:
-          ClassName(BaseA, BaseB)  [pattern: dataclass]
-            > docstring first line
-            methods: __init__, fit, transform
-
-        functions:
-          fn_name(a: int, b: str) -> Result  [callers: 4]
-            > docstring first line
-
-    Total typical length: 300–800 chars. Well under the 1k budget."""
+    """Build a compact text prompt describing one module's surface."""
     lines: List[str] = []
     lines.append(f"module: {mod.id}")
     lines.append(f"doc: {mod.docstring or '-'}")
@@ -220,14 +145,7 @@ def _module_prompt(mod: Node, graph: Graph) -> str:
     return "\n".join(lines)
 
 
-# --------------------------------------------------------------------------- #
-# Cache.                                                                      #
-#                                                                             #
-# Keyed by *file content hash*, not by node id. That's intentional: if you   #
-# vendor a file from one repo into another, both share the label without a  #
-# second LLM call. The model name is part of the key so changing models     #
-# doesn't reuse stale outputs.                                                #
-# --------------------------------------------------------------------------- #
+# Cache.
 
 
 def _label_cache_dir() -> Path:
@@ -235,8 +153,7 @@ def _label_cache_dir() -> Path:
 
 
 def _content_hash(file_path: Optional[str]) -> Optional[str]:
-    """SHA-256 of a file's bytes, hex-encoded. ``None`` if the file
-    can't be read (typical for placeholder nodes from external calls)."""
+    """SHA-256 of a file's bytes, hex-encoded."""
     if not file_path:
         return None
     try:
@@ -247,9 +164,7 @@ def _content_hash(file_path: Optional[str]) -> Optional[str]:
 
 
 def _cache_key(content_hash: str, node_id: str, model: str) -> str:
-    """Cache-line key. We hash again so the on-disk filename never
-    contains user-supplied node ids (no path-traversal risk, no
-    filesystem-illegal characters)."""
+    """Cache-line key."""
     h = hashlib.sha256()
     h.update(content_hash.encode())
     h.update(b"\0")
@@ -285,15 +200,12 @@ def _write_cache(key: str, *, label: str, node_id: str, model: str) -> None:
         pass
 
 
-# --------------------------------------------------------------------------- #
-# Public API.                                                                 #
-# --------------------------------------------------------------------------- #
+# Public API.
 
 
 @dataclass
 class EnrichResult:
-    """Aggregate stats from one ``enrich_labels`` pass. Useful for the
-    bench / CLI to print a summary without re-counting."""
+    """Aggregate stats from one ``enrich_labels`` pass."""
 
     targeted: int = 0      # nodes we considered (e.g. all modules)
     cached: int = 0        # already in cache, no API call
@@ -308,20 +220,7 @@ def enrich_labels(
     scope: str = "modules",
     model: Optional[str] = None,
 ) -> EnrichResult:
-    """Populate ``Node.label_role`` (a free-form string) for every node
-    in scope using ``backend``.
-
-    ``scope`` is one of:
-      - ``"modules"`` — label every module-kind node (default; cheap).
-      - ``"classes"`` — label public classes too (more expensive).
-      - ``"all"``     — both modules and classes.
-
-    Side effect: writes a string into a private attribute we add to each
-    Node — ``role``. We don't change ``Node`` schema for this; we
-    monkey-patch the attribute so legacy ``Node(**dict)`` deserialization
-    keeps working. ``project_skeleton`` reads via ``getattr(n, 'role',
-    None)`` for the same reason.
-    """
+    """Populate ``Node.label_role`` (a free-form string) for every node in scope using ``backend``."""
     backend = backend or anthropic_backend()
     model_name = model or os.environ.get("EVARISTE_LABEL_MODEL",
                                           _DEFAULT_LABEL_MODEL)
@@ -357,8 +256,7 @@ def enrich_labels(
 
 
 def _class_prompt(cls: Node, graph: Graph) -> str:
-    """Class-level prompt. Same shape as ``_module_prompt`` but scoped
-    to one class. Used when ``scope`` includes classes."""
+    """Class-level prompt."""
     lines: List[str] = [
         f"class: {cls.id}",
         f"signature: {cls.signature or '-'}",
@@ -384,16 +282,7 @@ def _class_prompt(cls: Node, graph: Graph) -> str:
     return "\n".join(lines)
 
 
-# --------------------------------------------------------------------------- #
-# CLI.                                                                        #
-#                                                                             #
-# Run once per repo to populate the label cache:                              #
-#                                                                             #
-#     python -m evariste.scanner.labels <root> [--scope modules|classes|all]     #
-#                                                                             #
-# Future scans of any repo containing those exact files reuse the labels    #
-# without paying the LLM cost again (content-addressed cache).               #
-# --------------------------------------------------------------------------- #
+# CLI.
 
 
 def _main(argv: Optional[List[str]] = None) -> int:

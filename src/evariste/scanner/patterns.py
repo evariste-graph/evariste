@@ -1,10 +1,4 @@
-"""Pattern tags on classes and modules: the "knowledge layer" over the graph.
-
-Each detector is a small, deterministic predicate on decorators, bases and
-method names. The point is to be cheap and reusable, so an agent never has
-to re-derive "this is sklearn-shaped" from raw method names. Adding a
-pattern is one detector with a self-explanatory label.
-"""
+"""Pattern tags on classes and modules: the "knowledge layer" over the graph."""
 
 from __future__ import annotations
 
@@ -17,14 +11,12 @@ _ESTIMATOR_METHODS = {"transform", "predict", "score", "fit_transform", "fit_pre
 
 
 def _has_decorator(node: Node, *names: str) -> bool:
-    """Substring match on the decorator text, so ``dataclass`` matches
-    ``@dataclasses.dataclass`` and ``@dataclass(frozen=True)`` alike."""
+    """Substring match on the decorator text, so ``dataclass`` matches ``@dataclasses.dataclass`` and."""
     return any(name in d for d in node.decorators or [] for name in names)
 
 
 def _class_tags(cls: Node, children: List[Node]) -> List[str]:
-    """Every pattern ``cls`` matches, most informative first, so a consumer
-    that truncates keeps the most useful tag."""
+    """Every pattern ``cls`` matches, most informative first, so a consumer that truncates keeps the most useful tag."""
     methods = {c.label for c in children if c.kind == "function"}
     bases = (cls.signature or "").lower()
     tags: List[str] = []
@@ -63,8 +55,7 @@ def _module_tags(children: List[Node]) -> List[str]:
 
 
 def detect_patterns(graph: Graph) -> None:
-    """Tag classes and modules in place with the archetypes they match.
-    Idempotent: safe to run after a re-scan."""
+    """Tag classes and modules in place with the archetypes they match."""
     children: Dict[str, List[Node]] = {}
     for e in graph.edges:
         if e.kind == "contains" and e.target in graph.nodes:

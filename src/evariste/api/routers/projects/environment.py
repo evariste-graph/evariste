@@ -104,8 +104,7 @@ def get_data_environment(
     auth: Tuple[Tenant, Optional[str]] = Depends(_user_dep),
     store: Store = Depends(_get_store),
 ) -> DataEnvironmentView:
-    """Each service's databases (production, test, local, generated) and the
-    data environment the team described."""
+    """Each service's databases (production, test, local, generated) and the data environment the team described."""
     tenant, _ = auth
     if store.projects.get(tenant.id, project_id) is None:
         raise HTTPException(status_code=404, detail="project not found")
@@ -283,11 +282,7 @@ def import_environment(
     auth: Tuple[Tenant, Optional[str]] = Depends(_user_dep),
     store: Store = Depends(_get_store),
 ) -> EnvironmentView:
-    """Seal a pasted ``.env`` or ``appsettings.json`` for preview processes.
-
-    If Live is already running, relaunch its processes so they pick up the
-    new env (ConnectionStrings / DATABASE_URL are fixed at spawn).
-    """
+    """Seal a pasted ``.env`` or ``appsettings.json`` for preview processes."""
     from evariste.services.environment import import_config
     from evariste.services.test_database import UnsafeValue
 
@@ -312,11 +307,7 @@ def put_environment_vars(
     auth: Tuple[Tenant, Optional[str]] = Depends(_user_dep),
     store: Store = Depends(_get_store),
 ) -> EnvironmentView:
-    """Set or clear individual sealed Live parameters (DB URLs, API bases, …).
-
-    Overrides win over hardcoded ``appsettings`` / ``.env`` in the checkout
-    without editing the repo. Live is relaunched when it is already running.
-    """
+    """Set or clear individual sealed Live parameters (DB URLs, API bases, …)."""
     from evariste.services.environment import put_vars
     from evariste.services.test_database import UnsafeValue
 
@@ -356,10 +347,7 @@ def infer_environment_endpoint(
     auth: Tuple[Tenant, Optional[str]] = Depends(_user_dep),
     store: Store = Depends(_get_store),
 ) -> EnvironmentView:
-    """Copy defaults already committed in each repo into sealed Environment vars.
-
-    Does not call a model: secret values must never leave the machine.
-    """
+    """Copy defaults already committed in each repo into sealed Environment vars."""
     from evariste.services.environment import infer_project_vars
     from evariste.services.teams import require_project_access
 

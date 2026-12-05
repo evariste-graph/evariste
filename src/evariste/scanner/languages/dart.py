@@ -1,39 +1,4 @@
-"""
-Tree-sitter–based Dart / Flutter scanner.
-
-Same contract as :mod:`evariste.scanner.languages.csharp`: walk a parse tree, emit
-:class:`Node` / :class:`Edge` into the shared :class:`Graph`, queue
-cross-file work for :func:`resolve_pending`.
-
-What the graph gets from a Flutter app
-======================================
-* ``module`` per ``.dart`` file, ``class`` for classes / mixins /
-  extensions / enums, ``function`` for methods, constructors, getters,
-  setters and top-level functions.
-* ``call`` edges. Widget construction is a call (``ProfileCard(...)``,
-  ``const Foo()``, ``new Foo()``), so ``build`` → child widgets is the
-  widget tree, and ``createState`` → ``_FooState`` ties a
-  ``StatefulWidget`` to its state class.
-* Flutter roles in ``pattern``: ``flutter_widget`` (stateless /
-  stateful / consumer / hook widgets), ``flutter_state``
-  (``State<T>``), ``flutter_bloc`` / ``flutter_notifier`` for common
-  state-management bases.
-* Navigation: routes registered with ``GoRoute(path:, builder:)``,
-  ``GetPage(name:, page:)`` or ``MaterialApp(routes: {'/x': …})`` tag
-  the target widget with a ``route:/x`` decorator, and
-  ``Navigator.pushNamed`` / ``context.go`` / ``context.push`` /
-  ``Get.toNamed`` become ``navigates`` edges to that widget.
-* HTTP: ``http.get(Uri.parse(...))``, ``dio.post('/x')``,
-  ``client.get(Uri.https(host, '/x'))`` become ``http_calls`` on the
-  enclosing function, so the front→back linker can join them to
-  backend endpoints. Calls through app-level API wrappers and URL
-  constants go through the same generic inference as JS/TS
-  (:func:`evariste.scanner.languages.typescript._resolve_http_wrappers`).
-
-Dart's grammar does not nest calls: ``api.send(url: x)`` is the run of
-siblings ``identifier``, ``selector(.send)``, ``selector((url: x))``.
-:meth:`_DartVisitor._walk_children` reads calls off those runs.
-"""
+"""Tree-sitter–based Dart / Flutter scanner."""
 from __future__ import annotations
 
 from pathlib import Path
@@ -77,9 +42,7 @@ def _parser() -> Parser:
     return _PARSER
 
 
-# --------------------------------------------------------------------------- #
-# Flutter vocabulary                                                          #
-# --------------------------------------------------------------------------- #
+# Flutter vocabulary
 _WIDGET_BASES = frozenset({
     "StatelessWidget", "StatefulWidget", "InheritedWidget",
     "ConsumerWidget", "ConsumerStatefulWidget", "HookWidget",
@@ -111,8 +74,7 @@ _HTTP_RECEIVERS = frozenset({"http", "dio", "client", "httpclient", "api", "apic
 
 
 def _http_verb(target: str, n_positional: int) -> Tuple[Optional[str], int]:
-    """``get`` → (get, 0); dart:io ``get(host, port, path)`` → (get, 2);
-    ``getUrl(uri)`` → (get, 0)."""
+    """``get`` → (get, 0); dart:io ``get(host, port, path)`` → (get, 2); ``getUrl(uri)`` → (get, 0)."""
     t = target.lower()
     if t.endswith("url") and t[:-3] in _HTTP_VERBS:
         return t[:-3], 0
@@ -134,9 +96,7 @@ _CORE_METHODS = frozenset({
 })
 
 
-# --------------------------------------------------------------------------- #
-# Visitor                                                                     #
-# --------------------------------------------------------------------------- #
+# Visitor
 
 # target, scope, line, receiver name, receiver's declared type
 _PendingCall = Tuple[str, List[str], int, Optional[str], Optional[str]]
@@ -212,11 +172,7 @@ class _DartVisitor:
             self._walk_children(node)
 
     def _walk_children(self, node: TSNode) -> None:
-        """Walk children, reading call chains off sibling runs.
-
-        ``chain`` holds the names seen so far in the current postfix
-        run: ``api`` → ``api, send`` → call(send, receiver=api).
-        """
+        """Walk children, reading call chains off sibling runs."""
         children = list(node.children)
         i = 0
         chain: List[Optional[str]] = []
@@ -392,8 +348,7 @@ class _DartVisitor:
                     self.routes.append(([_expr_parts(self, [kids[0]], set())], widgets))
 
     def on_constant(self, name: str, value: List[TSNode]) -> None:
-        """Module-level and class-field strings only: a local inside one
-        function must not resolve URLs in another."""
+        """Module-level and class-field strings only: a local inside one function must not resolve URLs in another."""
         if len(self._scope) == 1:
             owner = ""
         elif len(self._scope) == 2 and self._class:
@@ -408,17 +363,13 @@ class _DartVisitor:
             if lit:
                 self.url_constants.append((name, owner, lit))
             return
-        # ``'/$searchRelative'`` / ``Other.path``: resolved once every
-        # file's constants are known. A bare name inside a class means
-        # that class's own constant.
+        # ``'/$searchRelative'`` / ``Other.path``: resolved once every file's constants are known.
         self.const_parts.append((name, owner, [
             ("key", p[1], owner) if p[0] == "key" and not p[2] else p for p in parts
         ]))
 
 
-# --------------------------------------------------------------------------- #
-# Node helpers                                                                #
-# --------------------------------------------------------------------------- #
+# Node helpers
 
 def _child(node: Optional[TSNode], typ: str) -> Optional[TSNode]:
     if node is None:
@@ -445,11 +396,7 @@ def _selector_name(v: _DartVisitor, sel: TSNode) -> Optional[str]:
 
 def _split_args(v: _DartVisitor, arguments: Optional[TSNode]
                 ) -> Tuple[List[List[TSNode]], Dict[str, List[TSNode]]]:
-    """``(a, b, url: x)`` → ``([[a], [b]], {"url": [x]})``.
-
-    Each argument is a *list* of sibling nodes because Dart keeps a
-    postfix chain (``Uri.parse('x')``) as siblings, not one node.
-    """
+    """``(a, b, url: x)`` → ``([[a], [b]], {"url": [x]})``."""
     positional: List[List[TSNode]] = []
     named: Dict[str, List[TSNode]] = {}
     if arguments is None:
@@ -497,9 +444,7 @@ def _string_value(v: _DartVisitor, nodes: Sequence[TSNode]) -> Optional[str]:
 
 
 def _constructed(v: _DartVisitor, nodes: Sequence[TSNode]) -> List[str]:
-    """``Foo(...)`` / ``const Foo()`` / ``new Foo()`` under ``nodes``,
-    breadth-first. The resolver keeps the first one that is a widget
-    (a builder may construct a view model before the screen)."""
+    """``Foo(...)`` / ``const Foo()`` / ``new Foo()`` under ``nodes``, breadth-first."""
     out: List[str] = []
     stack = list(nodes)
     while stack:
@@ -604,9 +549,7 @@ def _formal_params(v: _DartVisitor, plist: Optional[TSNode]) -> set:
     return out
 
 
-# --------------------------------------------------------------------------- #
-# Declarations                                                                #
-# --------------------------------------------------------------------------- #
+# Declarations
 
 def _supertypes(v: _DartVisitor, node: TSNode) -> List[str]:
     out: List[str] = []
@@ -824,9 +767,7 @@ _DISPATCH: Dict[str, Any] = {
 }
 
 
-# --------------------------------------------------------------------------- #
-# Entry points                                                                #
-# --------------------------------------------------------------------------- #
+# Entry points
 
 def _module_qname(path: Path, root: Path) -> str:
     try:
@@ -866,12 +807,7 @@ def scan_file(path: Path, root: Path, graph: Graph) -> None:
 
 
 def resolve_pending(graph: Graph) -> None:
-    """Constants, call edges, then route tags and ``navigates`` edges.
-
-    Runs before the JS/TS post-pass so constants built from other
-    constants (``'/$searchRelative'``) are known to HTTP-wrapper
-    inference too.
-    """
+    """Constants, call edges, then route tags and ``navigates`` edges."""
     from evariste.scanner.engine import _http_path_segments, _http_paths_match
 
     pending: List[_PendingCall] = _drain(graph, "_dart_pending_calls")
@@ -930,8 +866,7 @@ def _drain(graph: Graph, attr: str) -> list:
 
 
 def _resolve_constants(graph: Graph, parts_list: list) -> "_UrlConstants":
-    """Fold constants that reference other constants into plain strings,
-    shared with the JS/TS constant table."""
+    """Fold constants that reference other constants into plain strings, shared with the JS/TS constant table."""
     known = getattr(graph, "_ts_url_constants", None)
     if known is None:
         known = []
@@ -973,8 +908,7 @@ def _join_parts(parts: List[UrlPart], consts: "_UrlConstants",
 
 
 def _join_route(chain: List[List[UrlPart]], consts: "_UrlConstants") -> Optional[str]:
-    """Nested go_router paths: a child without a leading ``/`` is
-    relative to its parent."""
+    """Nested go_router paths: a child without a leading ``/`` is relative to its parent."""
     path = ""
     for parts in chain:
         seg = _join_parts(parts, consts)

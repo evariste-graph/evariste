@@ -1,10 +1,4 @@
-"""MCP over WebSocket, mounted on the FastAPI app at ``/mcp/ws``.
-
-The wire format is the stdio one (JSON-RPC 2.0, one frame per text
-message), so the same :func:`dispatch` serves both. Each connection
-authenticates, loads its tenant's graph, binds it for the life of the
-socket, and hot-swaps to newer snapshots of its stream as they land.
-"""
+"""MCP over WebSocket, mounted on the FastAPI app at ``/mcp/ws``."""
 
 from __future__ import annotations
 
@@ -33,10 +27,7 @@ _CLOSE_FOR = (
 
 
 def _frame_to_response(text: str, ctx: "Context") -> Optional[str]:
-    """Decode one text frame (single request or batch), dispatch, encode.
-
-    Returns ``None`` for notifications so the caller sends nothing.
-    """
+    """Decode one text frame (single request or batch), dispatch, encode."""
     text = text.strip()
     if not text:
         return None
@@ -69,30 +60,7 @@ def register_ws_route(
     flag_writer: Optional[Any] = None,
     store: Optional[Any] = None,
 ) -> None:
-    """Mount an MCP-over-WebSocket endpoint on a FastAPI app or router.
-
-    Authentication, checked before ``accept()`` so a refused client sees a
-    clean close (code 1008) rather than an opened-then-closed socket:
-
-    * ``tenant_resolver(token) -> Tenant`` — hosted multi-tenant mode. It
-      raises :class:`TenantNotFound` / :class:`TenantSuspended`.
-    * ``require_token`` — single shared token (loopback dev, ``attach()``).
-      Ignored when ``tenant_resolver`` is set.
-
-    The token comes from ``Authorization: Bearer …`` or, for browser clients
-    that cannot set headers on upgrade, ``?token=…``.
-
-    Graph and memory, per connection (multi-tenant mode only):
-
-    * ``graph_loader(tenant, version) -> Graph`` raises ``FileNotFoundError``
-      when the tenant has no snapshot; the socket closes ``snapshot_missing``.
-    * ``annotations_loader(tenant, version) -> (rows, used_version)`` and
-      ``edge_annotations_loader(tenant, version) -> rows`` supply stored
-      labels; detector labels are always derived on top.
-
-    ``source_path`` / ``server`` / ``auth_token`` are forwarded into the
-    :class:`Context` for outgoing calls; they do not authenticate the socket.
-    """
+    """Mount an MCP-over-WebSocket endpoint on a FastAPI app or router."""
 
     def _memory(tenant: Any, graph: Any, version: Optional[str]):
         """Merged node labels, edge labels, and the version they were read at."""

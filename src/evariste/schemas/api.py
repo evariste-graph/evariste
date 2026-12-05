@@ -1,20 +1,4 @@
-"""Pydantic request/response DTOs for the ``/user`` BFF.
-
-These shapes are the WIRE contract — the frontend (hand-typed in
-``evariste-frontend/src/api/client.ts``, or auto-generated via
-``openapi-ts``) binds against them exactly. Changes here are
-API changes.
-
-The module has zero FastAPI / Store dependencies — it's just pydantic —
-so it can be imported by anything (tests, OpenAPI exporters, migration
-tooling) without side effects.
-
-Row-backed read/write models (``UserRead``, ``UserCreate``,
-``RepoRead``, ``AuditLogRead``, …) live next to their domain in
-:mod:`.account` and :mod:`.project`; they are built from the SQLAlchemy
-rows in :mod:`evariste.db.models` via ``from_attributes``. Only the
-response envelopes that aren't tied to a single row stay here.
-"""
+"""Pydantic request/response DTOs for the ``/user`` BFF."""
 
 from __future__ import annotations
 
@@ -25,9 +9,7 @@ from pydantic import BaseModel, Field, model_validator
 from evariste.schemas.account import AuditLogRead, UserRead
 
 
-# --------------------------------------------------------------------------- #
-# Registration / session                                                      #
-# --------------------------------------------------------------------------- #
+# Registration / session
 
 
 class RegisterRequest(BaseModel):
@@ -45,12 +27,7 @@ class RegisterResponse(BaseModel):
 
 
 class SessionResponse(BaseModel):
-    """JWT + user metadata the frontend caches in ``localStorage``.
-
-    The JWT itself carries ``tid`` + ``sub`` claims; we also return
-    them inline so the dashboard can render "Signed in as alice@x.com"
-    without a round-trip to ``/user/me``.
-    """
+    """JWT + user metadata the frontend caches in ``localStorage``."""
 
     access_token: str = Field(description="HS256 JWT; put in Bearer header.")
     token_type: str = "bearer"
@@ -58,9 +35,7 @@ class SessionResponse(BaseModel):
     user: UserRead
 
 
-# --------------------------------------------------------------------------- #
-# Profile                                                                     #
-# --------------------------------------------------------------------------- #
+# Profile
 
 
 class ProfileResponse(BaseModel):
@@ -77,9 +52,7 @@ class PatchProfileRequest(BaseModel):
     display_name: Optional[str] = Field(None, max_length=200)
 
 
-# --------------------------------------------------------------------------- #
-# API keys                                                                    #
-# --------------------------------------------------------------------------- #
+# API keys
 
 
 class ApiKeyMeta(BaseModel):
@@ -120,9 +93,7 @@ class InstallHintResponse(BaseModel):
     note: str
 
 
-# --------------------------------------------------------------------------- #
-# Workspace & Model Status                                                    #
-# --------------------------------------------------------------------------- #
+# Workspace & Model Status
 
 
 class HostedModel(BaseModel):
@@ -152,9 +123,7 @@ class BillingStatusResponse(BaseModel):
     included_left_usd: float = 0.0
 
 
-# --------------------------------------------------------------------------- #
-# Audit log                                                                   #
-# --------------------------------------------------------------------------- #
+# Audit log
 
 
 class AuditPage(BaseModel):

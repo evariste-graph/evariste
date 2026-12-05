@@ -11,8 +11,7 @@ UsageSource = Literal["hosted", "byok", "cursor"]
 
 
 class ModelUsage(BaseModel):
-    """One model under one payer. ``cost_usd`` is the vendor list price,
-    whoever paid it; ``billed_usd`` is what Évariste charged."""
+    """One model under one payer."""
 
     model: str
     provider: str
@@ -87,8 +86,7 @@ class SpendMonth(BaseModel):
 
 
 class SpendingReport(BaseModel):
-    """``GET /user/account/spending``: what Évariste billed, month by month, next
-    to what every turn would cost at the vendors' list prices."""
+    """``GET /user/account/spending``: what Évariste billed, month by month, next to what every turn would cost at the."""
 
     owner: bool = False
     markup: float = 1.0

@@ -1,9 +1,4 @@
-"""projects.preview_hash: permanent public Live URL id
-
-Revision ID: 0009
-Revises: 0008
-Create Date: 2026-11-08
-"""
+"""projects.preview_hash: permanent public Live URL id"""
 from __future__ import annotations
 
 import secrets

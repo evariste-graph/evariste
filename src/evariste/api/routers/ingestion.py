@@ -1,40 +1,11 @@
-"""HTTP endpoints for graph ingestion.
-
-The wire shape:
-
-``HEAD /v1/scan?version=<sha256>``
-    Cheapness: 0 bytes uploaded, ~1 indexed SQLite SELECT.
-    Response: 200 if we already have that snapshot for the caller's
-    tenant, 404 if we don't. The agent uses this as a pre-flight: if
-    nothing changed since last connect, the whole upload step is
-    skipped and the WS handshake can carry the same ``?version`` hint
-    directly.
-
-``POST /v1/scan`` (Bearer required, JSON body)
-    Body: serialized-graph dict matching :func:`evariste.scanner.engine.\
-    serialize_graph`'s output (``{"nodes": [...], "edges": [...], …}``).
-    The ``X-Evariste-Version`` header carries the agent's locally-computed
-    sha256; the server recomputes it server-side and rejects on mismatch
-    (a sanity check against accidental corruption / chunked-upload
-    truncation, not a security boundary — we already trust the Bearer).
-    Response: 201 + ``GraphSnapshotMeta`` on success, 409 on hash
-    mismatch.
-
-Both endpoints honor ``X-Evariste-Tenant`` only as a debug echo —
-authoritative tenant resolution is always the Bearer token. We do NOT
-allow a client to claim a tenant id; that would be a trivial impersonation
-hole.
-"""
+"""HTTP endpoints for graph ingestion."""
 
 from __future__ import annotations
 
 from dataclasses import asdict
 from typing import Any, Dict, Optional
 
-# FastAPI / Pydantic are imported at module top because this module
-# IS the gateway HTTP layer — there's no path that imports it without
-# wanting fastapi. (Compare with ``mcp.register_ws_route`` which lazy-
-# imports because stdio clients shouldn't pay for fastapi.)
+# FastAPI / Pydantic are imported at module top because this module IS the gateway HTTP layer — there's no.
 from fastapi import APIRouter, Depends, Header, HTTPException, Request
 from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel, Field
@@ -47,9 +18,7 @@ from evariste.auth.deps import make_bearer_dep
 from evariste.graph.digest import canonical_version
 
 
-# --------------------------------------------------------------------------- #
-# Pydantic request / response shapes                                          #
-# --------------------------------------------------------------------------- #
+# Pydantic request / response shapes
 
 
 class ScanResponseMeta(BaseModel):
@@ -65,11 +34,7 @@ class ScanResponseMeta(BaseModel):
 
 
 class ScanUploadBody(BaseModel):
-    """Body of ``POST /v1/scan``. Mirrors :func:`~evariste.scanner.cache.serialize_graph`'s
-    output shape — we keep the wire schema loose (``nodes`` / ``edges``
-    as lists of arbitrary dicts) because the inner Node / Edge schema
-    can evolve and the gateway has no business gatekeeping the
-    AST-analyzer's vocabulary."""
+    """Body of ``POST /v1/scan``."""
 
     nodes: list[dict[str, Any]] = Field(default_factory=list)
     edges: list[dict[str, Any]] = Field(default_factory=list)
@@ -86,15 +51,11 @@ class ScanUploadBody(BaseModel):
     sources: dict[str, str] = Field(default_factory=dict)
 
 
-# --------------------------------------------------------------------------- #
-# Router factory                                                              #
-# --------------------------------------------------------------------------- #
+# Router factory
 
 
 def _record_scan_audit(store: Store, tenant_id: str, computed: str, meta) -> None:
-    """Best-effort audit stamp on a successful ingest.  Pulled out so
-    the main POST handler is linear: a logging failure must never
-    fail the upload for the customer."""
+    """Best-effort audit stamp on a successful ingest."""
     try:
         store.audit.record(
             tenant_id=tenant_id, event="scan.upload",
@@ -112,22 +73,7 @@ def _derive_and_store_annotations(
     store: Store, tenant_id: str, computed: str, payload_dict: Dict[str, Any],
     *, stream: Optional[str] = None, prev_version: Optional[str] = None,
 ) -> None:
-    """Petit-poucet (Phase 2) auto-labeling, run once per upload.
-
-    Why do this *here*, not on the WS load path:
-      * Detector results are deterministic per (tenant, version), so
-        we'd recompute identical labels on every reconnect if we
-        went lazy.  Doing it once on upload — paid by the scan
-        request, not by the WS handshake — keeps reconnects fast
-        and gives ``inspect`` / ``brief`` something to read before
-        the agent even opens a WS.
-      * Persistence lets agent-written labels (Phase 2 ``annotate``
-        tool) coexist on the same table without a separate bootstrap.
-
-    Failures are non-fatal — the user's upload already succeeded; the
-    worst case is no detector labels for this snapshot, which the WS
-    layer's fallback derivation papers over silently.  We log so a
-    real bug doesn't go unnoticed."""
+    """Petit-poucet (Phase 2) auto-labeling, run once per upload."""
     try:
         from evariste.graph.annotations import derive_annotations
         from evariste.graph.model import Graph
@@ -160,21 +106,14 @@ def _derive_and_store_annotations(
 def _register_scan_routes(
     router: APIRouter, store: Store, cache: GraphCache, bearer_dep
 ) -> None:
-    """Attach the three ``/v1/scan*`` endpoints to ``router``.
-
-    Lifted out of ``make_router`` so Évariste's complexity detector
-    sees three separate small handlers instead of one 126-line factory
-    (the previous shape scored cx=26.2)."""
+    """Attach the three ``/v1/scan*`` endpoints to ``router``."""
 
     @router.head("/scan", status_code=200)
     async def _head_scan(
         version: str,
         tenant: Tenant = Depends(bearer_dep),
     ) -> Response:
-        # Empty body either way — this is a HEAD, the status code IS
-        # the answer. 200 = present, 404 = absent. The HTTP spec
-        # forbids a body on HEAD responses, so we use ``Response()``
-        # with no content rather than ``JSONResponse(...)``.
+        # Empty body either way — this is a HEAD, the status code IS the answer. 200 = present, 404 = absent.
         if store.snapshots.exists(tenant.id, version):
             return Response(status_code=200)
         return Response(status_code=404)
@@ -262,8 +201,7 @@ class ProjectSyncResponse(BaseModel):
 
 
 def _register_link_routes(router: APIRouter, store: Store, bearer_dep) -> None:
-    """``evariste link``: list projects, and merge a linked checkout's
-    upload into its project (see :mod:`.live_link`)."""
+    """``evariste link``: list projects, and merge a linked checkout's upload into its project (see :mod:`.live_link`)."""
     from fastapi.concurrency import run_in_threadpool
 
     from evariste.services.live_link import merge_repo_upload, publish_edit
@@ -301,13 +239,7 @@ def _register_link_routes(router: APIRouter, store: Store, bearer_dep) -> None:
 
 
 def make_router(store: Store, cache: GraphCache) -> APIRouter:
-    """Build the ``/v1/scan`` router wired to a specific store + cache.
-
-    Returning a fresh router per (store, cache) pair instead of a
-    module-level singleton is what lets tests run in parallel without
-    stomping each other's DB or cache state. Production wiring calls
-    this exactly once at server startup with the production singletons.
-    """
+    """Build the ``/v1/scan`` router wired to a specific store + cache."""
     router = APIRouter(prefix="/v1", tags=["scan"])
     bearer_dep = make_bearer_dep(store)
     _register_scan_routes(router, store, cache, bearer_dep)

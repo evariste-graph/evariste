@@ -1,9 +1,4 @@
-"""API shapes for tenants, keys, users and the audit log.
-
-``*Read`` models are what endpoints return; they read ORM rows directly
-(``from_attributes``) and carry no secrets. ``*Create`` / ``*Login`` are
-request bodies with only the fields a client may set.
-"""
+"""API shapes for tenants, keys, users and the audit log."""
 from __future__ import annotations
 
 import json
@@ -67,8 +62,7 @@ class ProfileRead(BaseModel):
 
 
 class ProfilePatch(BaseModel):
-    """Fields left out are unchanged; a blank one clears it. Handles are
-    3–32 lowercase letters, digits, ``-`` or ``_``, unique across Évariste."""
+    """Fields left out are unchanged; a blank one clears it."""
 
     first_name: Optional[str] = Field(default=None, max_length=100)
     last_name: Optional[str] = Field(default=None, max_length=100)

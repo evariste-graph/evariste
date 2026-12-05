@@ -78,8 +78,7 @@ class ArchMember(BaseModel):
 
 
 class ArchDatabase(BaseModel):
-    """A database the backend talks to; ``also`` lists engines seen for
-    dev or tests (``SQLite`` next to ``PostgreSQL``)."""
+    """A database the backend talks to; ``also`` lists engines seen for dev or tests (``SQLite`` next to ``PostgreSQL``)."""
 
     id: str
     engine: str
@@ -110,10 +109,7 @@ class ArchEdge(BaseModel):
 
 
 class ArchitectureView(BaseModel):
-    """``GET /projects/{id}/architecture`` — module clusters per layer.
-
-    ``index`` maps every classified symbol id to its cluster, so live
-    activity (which names symbols) can light the right box."""
+    """``GET /projects/{id}/architecture`` — module clusters per layer."""
 
     version: Optional[str] = None
     layers: List[str] = Field(default_factory=list)
@@ -155,8 +151,7 @@ class ContractModel(BaseModel):
 
 
 class NodeContract(BaseModel):
-    """An endpoint's request story: injected dependencies, body and
-    response models, the functions on its database path, audit breaks."""
+    """An endpoint's request story: injected dependencies, body and response models, the functions on its database path."""
 
     injected: List[ContractDep] = Field(default_factory=list)
     body: Optional[ContractModel] = None
@@ -192,12 +187,7 @@ class NodeDetail(BaseModel):
 
 
 class GraphNode(BaseModel):
-    """One node for the react-flow graph viz.
-
-    Trimmed down from :class:`evariste.graph.model.Node` to the fields
-    the frontend actually renders — everything else bloats the
-    wire payload. The ``repo`` tag matters for colour-coding.
-    """
+    """One node for the react-flow graph viz."""
 
     id: str
     label: str
@@ -223,13 +213,7 @@ class GraphEdge(BaseModel):
 
 
 class ProjectGraph(BaseModel):
-    """``GET /projects/{id}/graph`` — the slim graph payload.
-
-    ``version`` is the uploaded snapshot hash; the frontend uses
-    it as a cache key so re-renders on the same snapshot are free.
-    ``repos`` lists every repo tag seen so the frontend can
-    allocate a colour per cluster.
-    """
+    """``GET /projects/{id}/graph`` — the slim graph payload."""
 
     version: Optional[str] = None
     repos: List[str] = Field(default_factory=list)

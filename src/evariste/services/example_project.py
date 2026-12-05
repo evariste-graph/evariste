@@ -1,12 +1,4 @@
-"""A built-in project whose graph is Évariste itself.
-
-GitHub is not required. The first time someone opens the example
-project, the server scans the source tree sitting next to it (the
-monorepo in development, the installed package on a deploy) and
-caches that graph on disk. Every tenant sees the same scan. It is
-not written into the tenant snapshot, so connecting a real repo
-later does not erase it.
-"""
+"""A built-in project whose graph is Évariste itself."""
 from __future__ import annotations
 
 import json
@@ -39,14 +31,7 @@ def is_example(project) -> bool:
 
 
 def ensure_example_project(store, tenant_id: str) -> None:
-    """Insert the example row the first time this tenant lists projects.
-
-    Listing projects is the moment the row appears, so the dashboard
-    is never empty on a fresh account. Creating it is a single
-    INSERT; the scan waits until the graph is actually opened. The
-    tenant is stamped afterwards, so renaming or deleting the example
-    never brings a second one back.
-    """
+    """Insert the example row the first time this tenant lists projects."""
     tenant = store.tenants.get(tenant_id)
     if tenant is None or tenant.example_seeded_at:
         return
@@ -67,13 +52,7 @@ def ensure_example_project(store, tenant_id: str) -> None:
 
 
 def example_root() -> Optional[Path]:
-    """Directory to scan.
-
-    ``EVARISTE_EXAMPLE_ROOT`` wins. Otherwise walk up from this file
-    until a checkout that contains both ``evariste-backend`` and
-    ``evariste-frontend`` appears. On a deploy that only installed
-    the Python package, that walk misses and we scan the package.
-    """
+    """Directory to scan."""
     override = os.environ.get("EVARISTE_EXAMPLE_ROOT", "").strip()
     if override:
         path = Path(override)
@@ -121,13 +100,7 @@ def load_example_graph() -> Graph:
 
 
 def resolve_view(project) -> Optional[Tuple[Graph, Set[str], str]]:
-    """Graph to draw for ``project``.
-
-    Returns ``None`` for an ordinary project so the caller keeps
-    using the tenant snapshot. The example always uses the on-disk
-    self-scan and the two repo tags that scan wrote, even when the
-    project has no GitHub repo attached.
-    """
+    """Graph to draw for ``project``."""
     if not is_example(project):
         return None
     return load_example_graph(), set(EXAMPLE_REPOS), EXAMPLE_VERSION
@@ -168,13 +141,7 @@ def _read_cache(path: Path) -> Optional[Graph]:
 
 
 def _scan_fresh() -> Graph:
-    """Scan backend ``src`` and frontend ``src`` into one graph.
-
-    A fresh :class:`Graph` is passed in so this does not write into
-    the process-wide ``GRAPH`` singleton the MCP server reads.
-    ``repo=`` prefixes every node id, which is what lets the project
-    page split the picture into the two halves.
-    """
+    """Scan backend ``src`` and frontend ``src`` into one graph."""
     from evariste.scanner.engine import scan
 
     root = example_root()

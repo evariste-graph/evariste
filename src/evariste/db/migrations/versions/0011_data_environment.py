@@ -1,9 +1,4 @@
-"""project_test_db.brief / plan: the data environment described in plain words
-
-Revision ID: 0011
-Revises: 0010
-Create Date: 2026-11-10
-"""
+"""project_test_db.brief / plan: the data environment described in plain words"""
 from __future__ import annotations
 
 from typing import Sequence, Union

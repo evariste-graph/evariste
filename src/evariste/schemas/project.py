@@ -120,9 +120,7 @@ class SavingsLogRow(BaseModel):
 
 
 class SavingsDay(BaseModel):
-    """One UTC day of graph turns. ``tokens_spent`` is what the graph
-    reads cost; without the graph the agent would have paid
-    ``tokens_spent + tokens_saved`` opening the files."""
+    """One UTC day of graph turns."""
 
     day: int
     tokens_saved: int = 0
@@ -155,13 +153,7 @@ class SavingsHistory(BaseModel):
 
 
 class ProjectDetail(ProjectRead):
-    """``GET /projects/{id}`` — the full project envelope.
-
-    Inherits every field from :class:`ProjectRead` and adds the
-    attached repos list. The ``repo_count`` field from
-    :class:`ProjectRead` is still populated so the dashboard can
-    show it in the header without peeking at ``len(repos)``.
-    """
+    """``GET /projects/{id}`` — the full project envelope."""
 
     repos: List[RepoRead] = Field(default_factory=list)
     savings: ProjectSavings = Field(default_factory=ProjectSavings)
@@ -185,12 +177,7 @@ class Development(BaseModel):
     files: List[str] = Field(default_factory=list)
 
 
-# One-click "Scan now" for a project. Clones every attached repo
-# via the stored OAuth token, scans each with evariste.scanner.engine.scan,
-# merges into a single Graph, and writes it to the tenant snapshot
-# store under the same key the CLI's ``POST /v1/scan`` uses. The
-# response gives per-repo status so the frontend can show which
-# repos succeeded, failed, or were skipped (no provider, no token).
+# One-click "Scan now" for a project.
 
 
 class RescanRepoRow(BaseModel):

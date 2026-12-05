@@ -1,8 +1,4 @@
-"""Run one Évariste MCP tool server-side for a tenant.
-
-Used by :mod:`evariste.api.routers.agent_gateway` for ``POST /v1/agent/turn``
-(hosted LLM loop) and ``POST /v1/agent/invoke-tool`` (chat CLI, HTTP clients).
-"""
+"""Run one Évariste MCP tool server-side for a tenant."""
 
 from __future__ import annotations
 
@@ -19,11 +15,7 @@ from evariste.services.graph_load import bind_graph_memory, load_tenant_memory
 
 
 def mcp_tool_result_text(ctx: Context, name: str, arguments: Dict[str, Any]) -> str:
-    """Run ``name`` and return the text an LLM ``tool`` message carries.
-
-    Results are capped per tool (``LLM_RESULT_CAPS``) so one large answer
-    cannot fill the model's context.
-    """
+    """Run ``name`` and return the text an LLM ``tool`` message carries."""
     result = call_tool(ctx, name, arguments)
     if result.error is not None:
         return json.dumps({"error": result.error})

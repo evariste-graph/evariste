@@ -1,10 +1,4 @@
-"""Data access, one repository per domain, behind a single ``Store``.
-
-Call sites read ``store.<domain>.<verb>(…)``:
-``store.tenants.create()``, ``store.snapshots.latest()``,
-``store.annotations.put()``. Each repository opens its own short session
-on the shared :class:`~evariste.db.session.Database`.
-"""
+"""Data access, one repository per domain, behind a single ``Store``."""
 from __future__ import annotations
 
 import os

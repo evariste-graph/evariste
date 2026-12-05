@@ -16,8 +16,7 @@ DAY = 86_400
 def savings_history(store: Store, tenant_id: str, *, days: int = 30,
                     project_id: Optional[str] = None,
                     now: Optional[float] = None) -> SavingsHistory:
-    """``days`` UTC buckets ending today, empty days included so the
-    chart keeps its time axis."""
+    """``days`` UTC buckets ending today, empty days included so the chart keeps its time axis."""
     if project_id is not None:
         if store.projects.get(tenant_id, project_id) is None:
             raise NotFound("project not found")
@@ -53,13 +52,7 @@ def savings_history(store: Store, tenant_id: str, *, days: int = 30,
 
 
 def knowledge_stats(store: Store, tenant_id: str, project_ids: List[str]) -> KnowledgeStats:
-    """Graph size from each project's newest snapshot; snapshots, flags and
-    agent memories count the kept history of each project stream.
-
-    Memories are distinct across retained versions: a Live rescan uploads a
-    new snapshot, and without this the Knowledge tile fell to zero even
-    though older verified stamps were still in the store.
-    """
+    """Graph size from each project's newest snapshot; snapshots, flags and agent memories count the kept history of each."""
     from evariste.repositories.graphs import KEEP_PER_STREAM
 
     streams = [project_stream(pid) for pid in project_ids]

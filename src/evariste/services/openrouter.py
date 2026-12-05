@@ -1,14 +1,4 @@
-"""OpenRouter: the vendor behind Évariste's hosted models.
-
-One key (``OPENROUTER_API_KEY``, or ``OPENROUTER_SECRET_KEY``) reaches
-every model through an OpenAI-shaped API. A hosted turn is billed at
-what OpenRouter charged for it (``usage.cost`` on the reply) times
-:func:`evariste.services.pricing.markup`. The per-million prices listed
-here are shown to the customer, and price a reply that carried no cost.
-
-``EVARISTE_HOSTED_MODELS`` (comma-separated OpenRouter ids) replaces the
-offered list; a model OpenRouter no longer lists is dropped.
-"""
+"""OpenRouter: the vendor behind Évariste's hosted models."""
 from __future__ import annotations
 
 import logging
@@ -92,8 +82,7 @@ def _fetch() -> List[Dict[str, Any]]:
 
 
 def models() -> List[Dict[str, Any]]:
-    """The offered models with OpenRouter's current price per million tokens.
-    Refreshed every six hours; the last good list is kept through an outage."""
+    """The offered models with OpenRouter's current price per million tokens."""
     with _lock:
         fresh = _cache["models"] is not None and time.time() - _cache["at"] < CACHE_S
         if fresh:

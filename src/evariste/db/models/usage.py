@@ -53,11 +53,7 @@ class SavingsEntry(Base):
 
 
 class LlmUsage(Base):
-    """One chat turn: tokens in and out, cost and billed amount.
-
-    ``source`` is who paid the vendor: ``hosted`` (Évariste's key, billed
-    to the tenant), ``byok`` (the user's own key) or ``cursor`` (the
-    owner's Cursor plan). Only ``hosted`` rows carry ``billed_usd``."""
+    """One chat turn: tokens in and out, cost and billed amount."""
 
     __tablename__ = "llm_usage"
     __table_args__ = (Index("ix_llm_usage_tenant", "tenant_id", "created_at"),)

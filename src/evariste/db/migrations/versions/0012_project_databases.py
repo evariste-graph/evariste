@@ -1,9 +1,4 @@
-"""project_databases / project_db_approvals: named databases the chat can reach
-
-Revision ID: 0012
-Revises: 0011
-Create Date: 2026-11-11
-"""
+"""project_databases / project_db_approvals: named databases the chat can reach"""
 from __future__ import annotations
 
 from typing import Sequence, Union

@@ -1,24 +1,4 @@
-"""Audit templates over the graph: one chain per route, end to end.
-
-``orm_api_db_front`` walks each endpoint both ways:
-
-* down — handler → helpers (call / reads edges, a few hops) → the ORM
-  models those functions touch, with read or write;
-* up — the frontend fetchers linked by ``calls_http`` → the
-  components / hooks that call them.
-
-Then it names the breaks: a fetch with no route, a route no client
-calls, a mutating route that never reaches a model, a GET that writes,
-a model no route reaches.
-
-ORM models are recognised from AST facts plus the class source:
-SQLAlchemy (``DeclarativeBase`` / ``__tablename__``), Django
-(``models.Model``), SQLModel (``table=True``), Mongo documents,
-TypeORM / JPA / sequelize decorators (``@Entity``, ``@Table``,
-``@Document``, ``@Schema``) and EF Core ``DbSet<T>``. Which models a
-function touches is read from its edges and its source text, so no
-scanner change is needed.
-"""
+"""Audit templates over the graph: one chain per route, end to end."""
 from __future__ import annotations
 
 import ast
@@ -171,9 +151,7 @@ def _receiver_root(node: ast.AST) -> Optional[str]:
 
 
 def _python_facts(src: str) -> Optional[tuple]:
-    """``(names used in code, writes?)`` for a Python function, or ``None``
-    when the text is not Python. Docstrings and comments name nothing, and
-    mutating a local dict / list / set is not a write."""
+    """``(names used in code, writes?)`` for a Python function, or ``None`` when the text is not Python."""
     try:
         tree = ast.parse(textwrap.dedent(src))
     except SyntaxError:

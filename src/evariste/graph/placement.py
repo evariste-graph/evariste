@@ -1,11 +1,4 @@
-"""Where a new symbol sits, read off the graph that is already there.
-
-A module's children are mostly functions, a class's children are
-methods, and the same shape shows up one level up. That histogram
-is the placement: the new node takes the modal kind, hangs off the
-parent with a ``contains`` edge, and is likely to call the same
-hubs its siblings already call.
-"""
+"""Where a new symbol sits, read off the graph that is already there."""
 from __future__ import annotations
 
 from collections import Counter
@@ -16,14 +9,7 @@ from evariste.graph.model import Graph, Node
 
 
 def repo_report(graph: Graph) -> Dict[str, object]:
-    """Names of the repos in this snapshot, plus a kind census.
-
-    Tagged scans (``node.repo`` set by a multi-repo rescan) use
-    that tag. A single-root scan leaves ``repo`` empty; the next
-    path segment after the shared directory prefix is the name,
-    so ``evariste-backend`` and ``evariste-frontend`` still show
-    up as two repos.
-    """
+    """Names of the repos in this snapshot, plus a kind census."""
     tagged = sorted({n.repo for n in graph.nodes.values() if n.repo})
     if tagged:
         groups: Dict[str, List[Node]] = {name: [] for name in tagged}
@@ -54,13 +40,7 @@ def anticipate(
     name: str,
     kind: Optional[str] = None,
 ) -> Dict[str, object]:
-    """Predict the node a new symbol would become.
-
-    ``file`` is a repo-relative path (``src/app.py``) or a suffix
-    of ``Node.file``. ``name`` is the symbol. ``kind`` overrides
-    the histogram; when it is omitted the parent's children decide
-    (a module full of functions predicts a function).
-    """
+    """Predict the node a new symbol would become."""
     module = _module_for_file(graph, file)
     parent = module
     if module is not None and kind == "function":
@@ -117,12 +97,7 @@ def _parent_node(graph: Graph, node: Optional[Node]) -> Optional[Node]:
 
 
 def _modal_kind(parent: Optional[Node], child_kinds: Counter) -> str:
-    """The kind this place usually contains.
-
-    A class with any children is a method slot (function). A module
-    takes the most common child kind, and a function when it is
-    empty — that is the shape of almost every file in the graph.
-    """
+    """The kind this place usually contains."""
     if parent is not None and parent.kind == "class":
         return "function"
     ranked = [

@@ -64,8 +64,6 @@ def list_projects(
     visible = visible_project_ids(store, tenant.id, user_id)
     if visible is None:
         # A fresh account would otherwise land on an empty dashboard.
-        # The example row is this product's own graph; the scan itself
-        # waits until that project's graph route is opened.
         from evariste.services.example_project import ensure_example_project
         ensure_example_project(store, tenant.id)
     return [
@@ -81,8 +79,7 @@ def list_developments(
     auth: Tuple[Tenant, Optional[str]] = Depends(_user_dep),
     store: Store = Depends(_get_store),
 ) -> List[Development]:
-    """Newest code changes across the account's projects, scan by scan.
-    Scans that changed no endpoint or symbol are skipped."""
+    """Newest code changes across the account's projects, scan by scan."""
     from evariste.graph.diff import cached_diff, is_empty
     from evariste.services.teams import visible_project_ids
 
@@ -112,8 +109,7 @@ def get_savings_history(
     auth: Tuple[Tenant, Optional[str]] = Depends(_user_dep),
     store: Store = Depends(_get_store),
 ) -> SavingsHistory:
-    """Daily graph savings next to what the same turns would have cost
-    opening files, plus the memories and snapshots the graph keeps."""
+    """Daily graph savings next to what the same turns would have cost opening files, plus the memories and snapshots the."""
     tenant, _ = auth
     return savings_history(store, tenant.id, days=days, project_id=project_id)
 
@@ -285,8 +281,6 @@ def attach_repo(
         metadata={"project_id": project_id, "repo_id": repo_id},
     )
     # The graph should include the repo as soon as it is attached.
-    # A missing token or a clone error stays on the rescan row;
-    # the attach itself already succeeded.
     rescan_summary: dict = {}
     try:
         from evariste.services.scanning import rescan_project
@@ -343,20 +337,13 @@ def rescan_project_endpoint(
     auth: Tuple[Tenant, Optional[str]] = Depends(_user_dep),
     store: Store = Depends(_get_store),
 ) -> RescanResponse:
-    """Clone every attached repo server-side, scan, and store a
-    fresh tenant snapshot.
-
-    Plain ``def`` so FastAPI runs both the DB lookup and ``git clone`` +
-    ``static.scan`` on its worker threadpool without stalling the event loop.
-    """
+    """Clone every attached repo server-side, scan, and store a fresh tenant snapshot."""
     tenant, _ = auth
     project = store.projects.get(tenant.id, project_id)
     if project is None:
         raise HTTPException(status_code=404, detail="project not found")
 
-    # Lazy import so ``evariste audit`` + the typecheck pass don't
-    # pay the ``static`` import cost unless the dashboard-rescan
-    # path is actually hit.
+    # Lazy import so ``evariste audit`` + the typecheck pass don't pay the ``static`` import cost unless the.
     from evariste.services.scanning import rescan_project
 
     result = rescan_project(

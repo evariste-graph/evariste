@@ -1,9 +1,4 @@
-"""API-key management + install-hint helper.
-
-Every route takes ``_user_dep``: a session JWT from the dashboard or an
-``sk_live_...`` key from the CLI, so the Keys page and machine callers
-reach the same install hint (hosted ``/v1/mcp`` URL + Cursor config).
-"""
+"""API-key management + install-hint helper."""
 
 from __future__ import annotations
 
@@ -36,18 +31,9 @@ def list_keys(
     auth: Tuple[Tenant, Optional[str]] = Depends(_user_dep),
     store: Store = Depends(_get_store),
 ) -> List[ApiKeyMeta]:
-    # Dashboard-called endpoint, so we use ``_user_dep`` which
-    # accepts both ``sk_live_...`` keys (CLI, MCP) and Auth
-    # session JWTs (the React dashboard). We don't need the
-    # ``user_id`` here — "list my tenant's keys" is a tenant
-    # scope, not a per-human scope — so we unpack-and-ignore.
+    # Dashboard-called endpoint, so we use ``_user_dep`` which accepts both ``sk_live_...`` keys (CLI, MCP) and.
     tenant, _user_id = auth
-    # Store returns raw ``ApiKey`` ORM rows; we project them to
-    # ``ApiKeyRead`` (which trims the full SHA-256 to a 12-char
-    # fingerprint) and then flatten into the wire DTO. The
-    # two-step is deliberate: ``ApiKeyRead.from_row`` is the
-    # canonical "safe to leak" projection used elsewhere, so the
-    # endpoint stays a one-liner adapter.
+    # Store returns raw ``ApiKey`` ORM rows; we project them to ``ApiKeyRead`` (which trims the full SHA-256 to.
     projected = [ApiKeyRead.from_row(r) for r in store.api_keys.list(tenant.id)]
     return [
         ApiKeyMeta(

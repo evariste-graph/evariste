@@ -1,17 +1,4 @@
-"""Scan passes for what the call graph alone does not show.
-
-* SQL tables: a ``CREATE TABLE`` string becomes a ``global`` node
-  (``annotation="sql_table"``); every function whose string literals
-  read or write it gets a ``reads`` / ``writes`` edge with the line.
-* pytest: a test that names a fixture as a parameter gets a ``call``
-  edge to that fixture.
-* Test HTTP calls: ``client.get("/user/...")`` inside a test file is
-  recorded on ``Node.http_calls`` (marked ``test``), so the front→back
-  linker ties the test to the route it hits.
-* Styles: Tailwind theme tokens and CSS classes become ``global``
-  nodes (``annotation="style_token"`` / ``"css_class"``) with their
-  value in ``signature``.
-"""
+"""Scan passes for what the call graph alone does not show."""
 from __future__ import annotations
 
 import ast
@@ -100,16 +87,7 @@ def _receiver_root(expr: ast.AST) -> str:
 
 def runtime_http_call(call: ast.Call,
                       local: Optional[Dict[int, ast.AST]] = None) -> Optional[Dict[str, Any]]:
-    """``httpx.post(f"{base}/v1/x", ...)`` in app code → an ``http_calls``
-    entry, so a Python client of a route shows up as its caller.
-
-    Stricter than :func:`test_http_call`: the receiver must look like an
-    HTTP client (``session.get(Model, id)`` is SQLAlchemy), and the URL
-    must be a literal or f-string carrying a path. A leading base URL
-    placeholder (``{base}/v1/x``) is dropped; a full URL keeps its path.
-    ``local`` maps an argument position to the string a local variable
-    was assigned in the same function.
-    """
+    """``httpx.post(f"{base}/v1/x", ...)`` in app code → an ``http_calls`` entry, so a Python client of a route shows up as."""
     func = call.func
     if not isinstance(func, ast.Attribute) or not call.args:
         return None

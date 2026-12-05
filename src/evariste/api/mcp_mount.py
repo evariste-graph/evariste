@@ -1,12 +1,4 @@
-"""Mount MCP at ``/v1/mcp/ws`` (WebSocket) and ``/v1/mcp`` (HTTP).
-
-Hosted mode authenticates each request with a tenant key and serves that
-tenant's stored graph; the gateway never reads customer source. Dev mode
-serves the in-process graph behind an optional shared token.
-
-``POST /v1/mcp`` is Streamable HTTP: Cursor's remote MCP config is a
-URL, not a local ``evariste-mcp`` process.
-"""
+"""Mount MCP at ``/v1/mcp/ws`` (WebSocket) and ``/v1/mcp`` (HTTP)."""
 
 from __future__ import annotations
 
@@ -152,12 +144,7 @@ def register_http_route(
     flag_writer: Optional[Any] = None,
     store: Optional[Any] = None,
 ) -> None:
-    """Streamable HTTP MCP: one POST of JSON-RPC, one JSON (or SSE) reply.
-
-    Cursor remote servers are a ``url``, not a stdio command. Auth is the
-    same Bearer key as the WebSocket. Each request loads the tenant graph
-    and is otherwise stateless.
-    """
+    """Streamable HTTP MCP: one POST of JSON-RPC, one JSON (or SSE) reply."""
 
     def _headers() -> dict:
         return {"Mcp-Session-Id": "evariste"}

@@ -74,8 +74,7 @@ class LinkedEditor(BaseModel):
 
 
 class ProjectPerson(BaseModel):
-    """Someone who can reach the project, what they may do, and whether they
-    are working on it now. ``member_id`` is None for account admins."""
+    """Someone who can reach the project, what they may do, and whether they are working on it now."""
 
     email: str
     user_id: Optional[str] = None
@@ -98,8 +97,7 @@ class MyAccess(BaseModel):
 
 
 class ProjectAccessView(BaseModel):
-    """``GET /user/projects/{id}/access``: the people on the project and the
-    caller's own rights (the UI hides what they cannot do)."""
+    """``GET /user/projects/{id}/access``: the people on the project and the caller's own rights (the UI hides what they."""
 
     me: MyAccess
     people: List[ProjectPerson] = Field(default_factory=list)
@@ -134,8 +132,7 @@ class ProjectChoice(BaseModel):
 
 
 class PeopleView(BaseModel):
-    """``GET /user/people``: everyone in the team account and the projects
-    each reaches. ``manage``: the caller is an admin and may change it."""
+    """``GET /user/people``: everyone in the team account and the projects each reaches."""
 
     manage: bool = False
     people: List[AccountPerson] = Field(default_factory=list)

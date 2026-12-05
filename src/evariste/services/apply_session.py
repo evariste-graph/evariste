@@ -1,15 +1,4 @@
-"""Temporary checkout the dashboard chat can edit, then diff.
-
-The online chat used to answer in prose only. This module gives one
-``POST /projects/{id}/ask`` turn a real git workdir: shallow-clone
-every attached repo, expose ``read_file`` / ``write_file`` /
-``list_dir`` inside that tree, and turn ``git diff`` into the
-``changes`` list the frontend already renders.
-
-A project with GitHub or local repos keeps the clone on the
-Fly volume (see :mod:`.workspace`). Tests still build an
-ephemeral session whose directory is deleted on close.
-"""
+"""Temporary checkout the dashboard chat can edit, then diff."""
 from __future__ import annotations
 
 import json
@@ -146,12 +135,7 @@ class ApplyRepo:
 
 @dataclass
 class ApplySession:
-    """Checkout the chat writes into.
-
-    ``persistent=True`` is the dashboard path: the directory lives
-    on the volume and close does not delete it. Tests leave the
-    flag false and get a temp dir that close removes.
-    """
+    """Checkout the chat writes into."""
 
     root: Path
     branch: str
@@ -171,11 +155,7 @@ def open_apply_session(
     branch: Optional[str] = None,
     repo_branches: Optional[Dict[str, str]] = None,
 ) -> Optional[ApplySession]:
-    """Clone attached repos into a temp dir and check out a branch.
-
-    Returns ``None`` when nothing could be cloned (no repos, no
-    token, clone failed). Callers then keep the text-only chat.
-    """
+    """Clone attached repos into a temp dir and check out a branch."""
     from evariste.services.repo_workspace import ensure_workspace
 
     try:
@@ -204,12 +184,7 @@ def exec_apply_tool(
     arguments: Dict[str, Any],
     on_work: Optional[Any] = None,
 ) -> Optional[str]:
-    """Run a file tool, or return ``None`` if ``name`` isn't one.
-
-    ``None`` tells the agent loop to fall through to the graph tools.
-    ``on_work(tool, relative_path)`` fires after a successful read,
-    write, or listing so a socket can light the matching graph nodes.
-    """
+    """Run a file tool, or return ``None`` if ``name`` isn't one."""
     if name not in FILE_TOOL_NAMES:
         return None
     try:
@@ -273,12 +248,7 @@ _SEARCH_LINES = 80
 
 
 def _search(session: ApplySession, pattern: str, rel: str) -> str:
-    """``git grep`` each repo the ``rel`` scope covers.
-
-    The checkout root is either one repo or a folder of clones; each
-    clone is searched on its own and its hits are prefixed with the
-    clone's folder, so the paths work as-is in read_file.
-    """
+    """``git grep`` each repo the ``rel`` scope covers."""
     if not pattern:
         return json.dumps({"error": "pattern is required"})
     root = session.root.resolve()
@@ -316,12 +286,7 @@ def _notify(on_work: Optional[Any], tool: str, path: str) -> None:
 
 
 def collect_changes(session: ApplySession) -> List[Dict[str, Any]]:
-    """Stage everything and return one row per changed file.
-
-    Staging is local to the clone. The workspace module then
-    commits per repo; this function only builds the diff the
-    user sees in the chat bubble.
-    """
+    """Stage everything and return one row per changed file."""
     rows: List[Dict[str, Any]] = []
     multi = len(session.repos) > 1
     for repo in session.repos:

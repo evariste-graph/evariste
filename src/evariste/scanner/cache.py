@@ -1,16 +1,4 @@
-"""On-disk scan cache.
-
-Consecutive agent steps rarely change the repository, so a scan keyed by
-file contents turns N+1 scans into 1 scan + N hash checks.
-
-Key: SHA-256 over the Évariste version, :data:`CACHE_FORMAT_VERSION` and
-every ``(relative path, content hash)`` under the scan roots. Any changed
-byte or version bump gives a new key, so a hit is never stale.
-
-Layout: ``~/.evariste/cache/<rootname>-<hash8>/<fingerprint>.json``
-(``EVARISTE_CACHE_DIR`` overrides the base). Old fingerprints are kept, so
-switching branches back does not rescan.
-"""
+"""On-disk scan cache."""
 
 from __future__ import annotations
 
@@ -50,8 +38,7 @@ def ev_version() -> str:
 
 
 def _collect_file_hashes(roots: Iterable[Path]) -> tuple[str, Dict[str, str]]:
-    """Compute both the 16-hex project fingerprint and per-file SHA-256 hashes
-    in a single pass over source files."""
+    """Compute both the 16-hex project fingerprint and per-file SHA-256 hashes in a single pass over source files."""
     h = hashlib.sha256()
     file_hashes: Dict[str, str] = {}
     for part in (ev_version(), CACHE_FORMAT_VERSION):
@@ -79,9 +66,7 @@ def _collect_file_hashes(roots: Iterable[Path]) -> tuple[str, Dict[str, str]]:
 
 
 def project_fingerprint(roots: Iterable[Path]) -> str:
-    """16 hex chars that change iff a source file under ``roots`` or the
-    Évariste version changes. Paths are sorted and relative to each root, so
-    traversal order and the parent folder's name don't matter."""
+    """16 hex chars that change iff a source file under ``roots`` or the Évariste version changes."""
     fp, _ = _collect_file_hashes(roots)
     return fp
 
@@ -94,11 +79,7 @@ def _cache_dir(roots: Iterable[Path]) -> Path:
 
 
 def serialize_graph(graph: Graph, *, sources: bool = True) -> Dict[str, Any]:
-    """Graph → JSON-friendly dict, as stored in the cache and uploaded.
-
-    ``sources`` carries the scanned file text, so the hosted gateway can
-    answer ``excerpt`` / ``call_sites`` without the checkout on disk.
-    """
+    """Graph → JSON-friendly dict, as stored in the cache and uploaded."""
     payload = {
         "format": CACHE_FORMAT_VERSION,
         "ev_version": ev_version(),
@@ -113,12 +94,7 @@ def serialize_graph(graph: Graph, *, sources: bool = True) -> Dict[str, Any]:
 
 
 def deserialize_graph(payload: Dict[str, Any], graph: Graph) -> None:
-    """Merge a serialized payload into ``graph`` through ``add_node`` and
-    ``add_edge``, so a partly filled graph behaves like a fresh scan.
-
-    Unknown fields are dropped: the hosted gateway reads blobs that a newer
-    agent may have written, and failing the handshake would be worse.
-    """
+    """Merge a serialized payload into ``graph`` through ``add_node`` and ``add_edge``, so a partly filled graph behaves."""
     for nd in payload.get("nodes", []):
         graph.add_node(Node(**{k: v for k, v in nd.items() if k in _NODE_FIELDS}))
     for ed in payload.get("edges", []):
@@ -148,17 +124,7 @@ def scan_cached(
     graph: Optional[Graph] = None,
     external: bool = False,
 ) -> Graph:
-    """``scan`` every root, memoized on disk by :func:`project_fingerprint`.
-
-    Supports incremental updates: when a previous cache exists in the same
-    project directory and only a small set of files changed (<= 25% of the
-    repo), loads the prior graph and re-parses only the changed/deleted files
-    via :func:`scan_files_incremental`.
-
-    Best effort: an I/O error or format mismatch falls back to a real scan.
-    A fresh ``Graph()`` is used unless one is passed, so scanning B after A
-    can never write A's nodes into B's cache file.
-    """
+    """``scan`` every root, memoized on disk by :func:`project_fingerprint`."""
     graph = graph if graph is not None else Graph()
     root_paths = [Path(r) for r in roots]
     file_hashes: Dict[str, str] = {}

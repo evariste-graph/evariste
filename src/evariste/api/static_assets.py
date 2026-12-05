@@ -1,24 +1,4 @@
-"""Static-asset endpoints — ``GET /install.sh`` and ``GET /dist/<wheel>``.
-
-These power the "paste one curl into your terminal" install path:
-
-    curl -fsSL https://app.evariste.co/install.sh | sh -s -- --key sk_live_…
-
-The whole point of hosting them on the gateway (rather than a
-separate CDN, GitHub release, etc.) is that the gateway already has
-TLS + a stable hostname + the correct version of the wheel baked
-into its Docker image. One artifact source, one set of credentials,
-one place to update. Trade-off: every install request hits the same
-Fly machines. That's fine — installs are O(downloads), not O(active
-users), and the file is ~170 KB.
-
-Layout in the container (set by the Dockerfile):
-
-* ``/opt/evariste/dist/install.sh``                        — the script
-* ``/opt/evariste/dist/evariste_core-<version>-py3-none-any.whl`` — wheel
-
-Both are read-only, baked at build time, and rebuilt on every deploy.
-"""
+"""Static-asset endpoints — ``GET /install.sh`` and ``GET /dist/<wheel>``."""
 
 from __future__ import annotations
 
@@ -30,14 +10,7 @@ from fastapi import APIRouter
 from fastapi.responses import FileResponse, PlainTextResponse
 
 
-# Resolution order for the dist directory:
-#   1. EVARISTE_DIST_DIR env var (test override / dev override)
-#   2. /opt/evariste/dist  (the Dockerfile's drop-zone)
-#   3. <repo>/dist         (local-dev fallback so smoke tests work
-#                          without spinning up Docker)
-#
-# Keeping all three live means the same module works in every
-# context: prod, smoke test, contributor's laptop.
+# Resolution order for the dist directory: 1.
 def _resolve_dist_dir() -> Path:
     env = os.getenv("EVARISTE_DIST_DIR")
     if env:
@@ -69,22 +42,16 @@ def _find_wheel(dist_dir: Path) -> Optional[Path]:
 
 
 def make_static_router() -> APIRouter:
-    """Build the static-asset router. No auth: install.sh + the
-    wheel are public artifacts (the API key gates *use*, not download).
-    """
+    """Build the static-asset router."""
     router = APIRouter(tags=["static"])
     dist_dir = _resolve_dist_dir()
 
-    # ---------------------------------------------------------- #
-    # GET /install.sh                                            #
-    # ---------------------------------------------------------- #
+    # GET /install.sh
     @router.get("/install.sh")
     async def _install_sh():
         path = dist_dir / "install.sh"
         if not path.is_file():
-            # 404 with a helpful body — when this fires it's almost
-            # certainly because the Docker image was built without
-            # ``install.sh`` baked in.
+            # 404 with a helpful body — when this fires it's almost certainly because the Docker image was built without.
             return PlainTextResponse(
                 "install.sh not bundled with this gateway image.\n",
                 status_code=404,
@@ -92,20 +59,11 @@ def make_static_router() -> APIRouter:
         return FileResponse(
             path,
             media_type="text/x-shellscript",
-            # Force charset since pip / curl pipelines don't always
-            # advertise text/plain default. Saves a guess on the
-            # client side.
+            # Force charset since pip / curl pipelines don't always advertise text/plain default.
             headers={"Content-Type": "text/x-shellscript; charset=utf-8"},
         )
 
-    # ---------------------------------------------------------- #
-    # GET /dist/<filename>                                       #
-    # ---------------------------------------------------------- #
-    # Why a per-file route rather than ``StaticFiles`` mount: we want
-    # tight control over which extensions we serve (no accidental
-    # ``/dist/.git/...`` traversal even if the dir happens to be a
-    # symlink at deploy time). Path traversal is rejected by checking
-    # the resolved file is *under* ``dist_dir``.
+    # GET /dist/<filename>
     @router.get("/dist/{filename}")
     async def _dist_file(filename: str):
         # Reject anything containing path separators; ``dist_dir`` is
@@ -121,12 +79,7 @@ def make_static_router() -> APIRouter:
             return PlainTextResponse("not found", status_code=404)
         return FileResponse(path)
 
-    # ---------------------------------------------------------- #
-    # GET /dist  (manifest — what wheel is current)              #
-    # ---------------------------------------------------------- #
-    # Used by install.sh to discover the wheel name without needing
-    # the client to know the version number ahead of time. Returns a
-    # tiny JSON blob; install.sh greps it.
+    # GET /dist  (manifest — what wheel is current)
     @router.get("/dist/")
     async def _dist_index():
         wheel = _find_wheel(dist_dir)

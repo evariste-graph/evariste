@@ -11,9 +11,7 @@ from evariste.db.base import Base, created_at
 
 
 class GraphSnapshot(Base):
-    """One scan upload: ``version`` is the sha256 of the canonical graph,
-    ``payload`` the gzipped JSON. ``stream`` separates a project's uploads
-    (``project:<id>``) from a local checkout's (``local:<hash>``)."""
+    """One scan upload: ``version`` is the sha256 of the canonical graph, ``payload`` the gzipped JSON."""
 
     __tablename__ = "graph_snapshots"
     __table_args__ = (

@@ -1,9 +1,4 @@
-"""project members: one person per project, copied from team grants
-
-Revision ID: 0006
-Revises: 0005
-Create Date: 2026-11-03 20:30:00
-"""
+"""project members: one person per project, copied from team grants"""
 from __future__ import annotations
 
 import secrets

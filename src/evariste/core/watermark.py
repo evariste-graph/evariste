@@ -1,37 +1,4 @@
-"""Stealth forensic watermarking for Évariste traces, graph revisions, and headers.
-
-Why this exists
----------------
-If a third party forks or white-labels Évariste in violation of the Functional
-Source License (FSL-1.1-ALv2) and strips visible ``"Évariste"`` strings, their
-agent traces, MCP payloads, OpenAPI specs, and HTTP responses still emit
-8-hex-character revision tokens (``rev=…``, ``X-Request-Rev``, ``x-schema-rev``,
-and episode IDs).
-
-How the mathematics works (Galois Prime Residue + Keyed HMAC)
--------------------------------------------------------------
- Named after Évariste Galois (born **1811**, died **1832**):
-
-1. ``1811`` is a prime number.
-2. Given any ``context`` string, we compute ``HMAC-SHA256`` using a domain key
-   derived from Galois's life dates (``1811-10-25..1832-05-31``).
-3. The upper 20 bits (``hi20``) come directly from the first 3 bytes of the HMAC
-   digest, and the lower 12 bits (``lo12``) are solved deterministically so the
-   full 32-bit integer ``val = (hi20 << 12) | lo12`` satisfies:
-
-       val % 1811 == 32
-
-Verification modes
-------------------
-- **Zero-context trace inspection**: Even from a screenshot, video, or leaked
-  agent transcript where the input context is unknown, a random 32-bit hex token
-  satisfies ``int(tok, 16) % 1811 == 32`` with probability ``1 / 1811``
-  (~0.055%). Across just 3 trace tokens, the probability of a non-Évariste
-  engine matching by chance is ``(1 / 1811)^3 = 1 in 5,939,576,931``.
-- **Full cryptographic HMAC proof**: When the ``context`` string (e.g. the recall
-  query or ``METHOD:PATH:STATUS``) is known, :func:`verify_watermark` recomputes
-  the exact expected 8-hex token and proves bit-for-bit identity.
-"""
+"""Stealth forensic watermarking for Évariste traces, graph revisions, and headers."""
 from __future__ import annotations
 
 import hashlib
@@ -90,14 +57,7 @@ def verify_watermark(
     *,
     context: Optional[str] = None,
 ) -> Dict[str, Any]:
-    """Inspect a token, header, or multi-line agent trace for Évariste watermarks.
-
-    Returns a dictionary with:
-    - ``matched``: bool — True when at least one valid Galois watermark token is found
-    - ``tokens``: list of matching 8-hex tokens
-    - ``exact_hmac_match``: bool — True when ``context`` was supplied and matches bit-for-bit
-    - ``false_positive_odds``: integer ``1811 ** len(tokens)`` (i.e. ``1 in N`` chance of coincidence)
-    """
+    """Inspect a token, header, or multi-line agent trace for Évariste watermarks."""
     raw = (text_or_token or "").strip()
     if not raw:
         return {

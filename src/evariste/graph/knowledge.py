@@ -1,23 +1,4 @@
-"""Conceptual Knowledge Graph & local OSS SQLite persistence layer.
-
-Sits directly above the symbol-level Code Graph (:class:`evariste.graph.model.Graph`)
-to enable a 2-tier retrieval path:
-
-    Prompt  ──►  Knowledge Graph (ConceptNode / FactEdge)
-                    ──►  Code Graph Node (symbol + AST address)
-
-Concepts are derived cheaply at scan/view time from five sources:
-  1. ``domain``    — API endpoint / router clusters + their callees & fetchers
-  2. ``feature``   — Subsystem / package clusters + cross-subsystem relations
-  3. ``invariant`` — Derived & agent-authored Annotations (``http_gate``,
-                     ``external_io``, ``verified``, custom tags)
-  4. ``doc``       — README / doc headings linked to matching code symbols
-  5. ``intent``    — Closed episodic trajectories (past queries → changed nodes)
-
-:class:`LocalKnowledgeStore` backs local OSS sessions with a zero-dependency
-SQLite database at ``<repo>/.evariste/knowledge.db`` so annotations, episodes,
-and runtime hypergraph transitions persist across CLI/stdio restarts.
-"""
+"""Conceptual Knowledge Graph & local OSS SQLite persistence layer."""
 
 from __future__ import annotations
 
@@ -385,10 +366,7 @@ def build_knowledge_graph(
     root: Optional[Union[str, Path]] = None,
     repo_tags: Optional[Set[str]] = None,
 ) -> KnowledgeGraph:
-    """Construct a Conceptual Knowledge Graph layered over ``graph``.
-
-    Runs in O(|V| + |E|) time using cached graph adjacency.
-    """
+    """Construct a Conceptual Knowledge Graph layered over ``graph``."""
     from evariste.graph.annotations import is_test_file
 
     kg = KnowledgeGraph()
@@ -658,19 +636,11 @@ def get_cached_knowledge_graph(
     return kg
 
 
-# --------------------------------------------------------------------------- #
-# Local OSS SQLite Persistence (``.evariste/knowledge.db``)                   #
-# --------------------------------------------------------------------------- #
+# Local OSS SQLite Persistence (``.evariste/knowledge.db``)
 
 
 class LocalKnowledgeStore:
-    """Zero-dependency SQLite persistence for local OSS sessions.
-
-    Stores:
-      * node & edge annotations written by ``tool_annotate``
-      * open & closed episodic learning records (``start_episode`` / ``close_open_episode``)
-      * runtime diffusion hypergraph state (``RuntimeHypergraph``)
-    """
+    """Zero-dependency SQLite persistence for local OSS sessions."""
 
     def __init__(self, root: Union[str, Path]) -> None:
         self.root = Path(root).resolve()

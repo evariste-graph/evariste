@@ -1,16 +1,4 @@
-"""A throwaway database built from the scanned ORM models.
-
-Every table :func:`evariste.analysis.stack_audit.orm_models` finds becomes a
-SQLite table with the same name and columns, filled with rows that
-look like the real thing (emails, phones, amounts, dates) and foreign
-keys that point at rows that exist. Apps under preview get its URL
-instead of any production DSN.
-
-Columns come from :func:`evariste.analysis.architecture.class_fields`,
-including those a model inherits from mixins (``IdMixin``,
-``TimestampMixin``). Values are seeded, so two builds of the same
-schema give the same rows.
-"""
+"""A throwaway database built from the scanned ORM models."""
 from __future__ import annotations
 
 import json
@@ -199,9 +187,7 @@ def _raw_value(col: Dict[str, Any], i: int, rng: random.Random, ids: Dict[str, L
 
 
 def build_sqlite(graph: Graph, path: Path, *, rows: int = _ROWS, seed: int = 7) -> Dict[str, Any]:
-    """Create (or replace) ``path`` with the schema and filler rows.
-
-    Returns ``{"tables": [{name, columns, rows, sample}], "built_at"}``."""
+    """Create (or replace) ``path`` with the schema and filler rows."""
     schema = schema_from_graph(graph)
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_suffix(".building")

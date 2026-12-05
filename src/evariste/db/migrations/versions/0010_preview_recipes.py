@@ -1,9 +1,4 @@
-"""project_preview_recipes: per-repo hardcoded Live launch commands
-
-Revision ID: 0010
-Revises: 0009
-Create Date: 2026-11-08
-"""
+"""project_preview_recipes: per-repo hardcoded Live launch commands"""
 from __future__ import annotations
 
 from typing import Sequence, Union

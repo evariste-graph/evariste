@@ -1,9 +1,4 @@
-"""Exact Numeric(12,6) money columns (Postgres)
-
-Revision ID: 0016
-Revises: 0015
-Create Date: 2026-11-28
-"""
+"""Exact Numeric(12,6) money columns (Postgres)"""
 from __future__ import annotations
 
 from typing import Sequence, Union

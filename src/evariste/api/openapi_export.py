@@ -1,12 +1,4 @@
-"""Emit Évariste's own OpenAPI 3.1 spec for typed-client generation.
-
-Not to be confused with :mod:`evariste.scanner.openapi`, which derives a spec
-for *any* scanned project from its graph (used by ``contracts``). This one
-builds the real gateway with :func:`evariste.api.app.create_app` on a
-throwaway database and asks FastAPI for its spec, so the committed
-``openapi.json`` describes exactly what production serves, with full
-Pydantic depth. No network, no uvicorn, byte-stable output.
-"""
+"""Emit Évariste's own OpenAPI 3.1 spec for typed-client generation."""
 
 from __future__ import annotations
 
@@ -23,11 +15,7 @@ from evariste.repositories import Store
 
 def build_api_app(*, scope: str = "frontend", store: Optional[Store] = None,
                   cache: Any = None, events: Any = None) -> Any:
-    """The gateway at ``scope``, on ``store`` or a temp SQLite database.
-
-    The temp directory is pinned to ``app.state`` so the database lives
-    exactly as long as the app.
-    """
+    """The gateway at ``scope``, on ``store`` or a temp SQLite database."""
     tmp = None
     if store is None:
         tmp = tempfile.TemporaryDirectory(prefix="ev-openapi-")

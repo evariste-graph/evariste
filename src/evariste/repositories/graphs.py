@@ -66,9 +66,7 @@ class SnapshotRepository(Repository):
 
     def put(self, tenant_id: str, version: str, graph_payload_json: dict,
             stream: Optional[str] = None, keep: int = KEEP_PER_STREAM) -> GraphSnapshotMeta:
-        """Store the serialized graph gzipped. Re-uploading a version replaces it;
-        a re-upload without a stream keeps the stream it had. Older snapshots of
-        the same stream beyond ``keep`` are deleted, annotations included."""
+        """Store the serialized graph gzipped."""
         nodes = len(graph_payload_json.get("nodes", []))
         edges = len(graph_payload_json.get("edges", []))
         blob = gzip.compress(json.dumps(graph_payload_json, separators=(",", ":")).encode(),
@@ -98,8 +96,7 @@ class SnapshotRepository(Repository):
 
     def prune(self, tenant_id: str, stream: Optional[str], keep: int = KEEP_PER_STREAM,
               protect: Optional[str] = None) -> int:
-        """Delete all but the ``keep`` newest snapshots of one stream (``None`` is
-        uploads made without a stream). ``protect`` is never deleted. Returns the count."""
+        """Delete all but the ``keep`` newest snapshots of one stream (``None`` is uploads made without a stream)."""
         stmt = (select(GraphSnapshot.version)
                 .where(GraphSnapshot.tenant_id == tenant_id, _in_stream(stream))
                 .order_by(GraphSnapshot.uploaded_at.desc(), GraphSnapshot.version.desc()))
@@ -154,8 +151,7 @@ class SnapshotRepository(Repository):
 
     def latest(self, tenant_id: str, stream: Optional[str] = None,
                legacy_fallback: bool = True) -> Optional[GraphSnapshotMeta]:
-        """Newest snapshot. With ``stream``, only that stream's uploads count,
-        then (unless ``legacy_fallback=False``) uploads made before streams existed."""
+        """Newest snapshot."""
         base = (select(*_META).where(GraphSnapshot.tenant_id == tenant_id)
                 .order_by(GraphSnapshot.uploaded_at.desc()).limit(1))
         if stream is None:
@@ -205,8 +201,7 @@ _REFRESHED = ("confidence", "notes", "created_at")
 
 
 class AnnotationRepository(Repository):
-    """Labels per snapshot. Re-writing the same key refreshes confidence, notes and time.
-    Deletes need the label's ``source`` so an agent can never remove a detector's label."""
+    """Labels per snapshot."""
 
     def put(self, tenant_id: str, snapshot_version: str,
             annotations: Iterable["Annotation"]) -> int:
@@ -285,13 +280,7 @@ class AnnotationRepository(Repository):
 
     def authored_count(self, tenant_id: str, snapshot_versions: List[str],
                        *, distinct: bool = False) -> int:
-        """Node and edge labels an agent or a person wrote; detector labels
-        are recomputed on every scan and are not memories.
-
-        ``distinct``: count each (node, label) / edge label once across
-        versions, so a rescan that keeps old snapshots does not drop the
-        Knowledge tile to zero just because the newest version has none yet.
-        """
+        """Node and edge labels an agent or a person wrote; detector labels are recomputed on every scan and are not memories."""
         if not snapshot_versions:
             return 0
         versions = list(dict.fromkeys(snapshot_versions))

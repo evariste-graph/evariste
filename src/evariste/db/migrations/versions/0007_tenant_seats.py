@@ -1,9 +1,4 @@
-"""tenants: workspace seats column
-
-Revision ID: 0007
-Revises: 0006
-Create Date: 2026-11-04 12:40:00
-"""
+"""tenants: workspace seats column"""
 from __future__ import annotations
 
 from typing import Sequence, Union

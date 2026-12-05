@@ -55,9 +55,6 @@ def tool_about(args: Dict[str, Any], ctx: Context) -> Dict[str, Any]:
     for e in current_graph().edges:
         edge_kinds[e.kind] += 1
     # Petit poucet: pre-computed label index (Phase 1, auto-derived).
-    # Pulled from the contextvar so each tenant/connection sees its
-    # own labels; falls back to ``{}`` in single-tenant / unbound
-    # deployments (CLI ``evariste mcp --path .``).
     try:
         from evariste.scanner.engine import current_annotations as _ann
         ann_index = _ann()
@@ -69,12 +66,7 @@ def tool_about(args: Dict[str, Any], ctx: Context) -> Dict[str, Any]:
         for a in anns:
             bookmark_counts[a.label] += 1
             bookmark_total += 1
-    # Edge-side bookmarks. Pulled from the parallel contextvar so
-    # ``brief`` surfaces both node- and edge-level memory in one
-    # shot. Separate ``edge_bookmarks`` field (vs. merging into
-    # ``bookmarks``) because the agent needs to tell at a glance
-    # whether a label like ``hot_path`` is applied to nodes or to
-    # the relationships between them.
+    # Edge-side bookmarks.
     try:
         from evariste.scanner.engine import current_edge_annotations as _edge_ann
         edge_ann_index = _edge_ann()
@@ -94,19 +86,12 @@ def tool_about(args: Dict[str, Any], ctx: Context) -> Dict[str, Any]:
         "connected_to": ctx.server_url,
         "nodes": {"total": len(current_graph().nodes), "by_kind": dict(kinds)},
         "edges": {"total": len(current_graph().edges), "by_kind": dict(edge_kinds)},
-        # ``bookmarks`` is the petit-poucet trail — auto-derived labels
-        # the agent gets *for free* without rediscovering them via
-        # seek/inspect/excerpt. ``by_label`` is sorted by label name
-        # for deterministic output (tests pin against it; humans read
-        # it left-to-right). Phase 2 will add agent/human-written
-        # annotations to the same surface.
+        # ``bookmarks`` is the petit-poucet trail — auto-derived labels the agent gets *for free* without.
         "bookmarks": {
             "total": bookmark_total,
             "by_label": dict(sorted(bookmark_counts.items())),
         },
-        # Edge-side counterpart. ``total: 0`` is the common case for
-        # un-annotated graphs — kept in the response (not elided)
-        # so the field's always discoverable to a new agent.
+        # Edge-side counterpart.
         "edge_bookmarks": {
             "total": edge_bookmark_total,
             "by_label": dict(sorted(edge_bookmark_counts.items())),
@@ -117,10 +102,7 @@ def tool_about(args: Dict[str, Any], ctx: Context) -> Dict[str, Any]:
         ),
         **_repo_fields(),
         "built_with": getattr(current_graph(), "built_with", None),
-        # True when this process built the graph, or the snapshot
-        # predates the version stamp. False means the gateway is a
-        # different build than the scan — edge fields and excerpt
-        # copies may not match what this binary expects.
+        # True when this process built the graph, or the snapshot predates the version stamp.
         "version_match": getattr(current_graph(), "built_with", None) in (None, SERVER_VERSION),
         "scan_warnings": list(current_graph().warnings),
         "gps": _gps_brief(),
@@ -133,11 +115,7 @@ def tool_about(args: Dict[str, Any], ctx: Context) -> Dict[str, Any]:
 
 
 def tool_recall(args: Dict[str, Any], ctx: Context) -> Dict[str, Any]:
-    """GPS first move: compact ranked nodes for the user intent.
-
-    One cheap graph walk. Not a file dump. Agents that Grep instead
-    of this are paying Memorable prices for a map they already have.
-    """
+    """GPS first move: compact ranked nodes for the user intent."""
     from evariste.agent.recall import format_recall_card, recall
 
     query = str(args.get("query") or "").strip()
@@ -209,31 +187,7 @@ def _repo_fields() -> Dict[str, Any]:
 
 
 def tool_repo_summary(args: Dict[str, Any], ctx: Context) -> Dict[str, Any]:
-    """Cheapest orientation primitive — sub-500-token aerial view.
-
-    Why this tool exists: ``project_skeleton`` is exhaustive and on a
-    20k-LoC repo that's 30k+ tokens of context per call. Most coding
-    questions don't actually need the *whole* map; they need to know
-    "what packages exist, which are the busiest, which framework is
-    this, can I afford to read the full skeleton or should I scope?".
-    ``repo_summary`` answers that in one cheap call so the model can
-    pick the right next tool (``module_skeleton`` vs full skeleton vs
-    direct ``find_call_sites``) instead of eagerly burning budget.
-
-    Returned fields:
-
-    * ``packages``        top-level package names (immediate children
-                          of the scan root) with file & function counts
-    * ``hubs``            top 10 functions ranked by caller count
-                          (the "busy" code you'll likely have to touch)
-    * ``patterns``        rule-based pattern tags found, with counts
-                          (e.g. ``{"sklearn_estimator": 4, "fastapi_route": 12}``)
-    * ``label_coverage``  how many modules already have an LLM-derived
-                          one-line role tag in the cache
-    * ``skeleton_estimate`` rough token cost of a full
-                          ``project_skeleton`` call (so the model can
-                          do an informed read/skip decision)
-    """
+    """Cheapest orientation primitive — sub-500-token aerial view."""
     pkgs: Dict[str, Dict[str, int]] = defaultdict(
         lambda: {"modules": 0, "functions": 0, "classes": 0}
     )
@@ -244,11 +198,7 @@ def tool_repo_summary(args: Dict[str, Any], ctx: Context) -> Dict[str, Any]:
     for n in current_graph().nodes.values():
         if not n.file:
             continue
-        # Peel the ``{repo}::`` prefix off before extracting the top-
-        # level package name.  In a multi-repo workspace two different
-        # repos can legitimately share a top-level package name, so
-        # the report groups packages together and is *not* per-repo —
-        # that's what the ``repo`` field on each node is for.
+        # Peel the ``{repo}::`` prefix off before extracting the top level package name.
         _repo, _qname = strip_repo(n.id) if n.id else (None, "")
         top = _qname.split(".", 1)[0] if _qname else ""
         if not top:
@@ -287,10 +237,7 @@ def tool_repo_summary(args: Dict[str, Any], ctx: Context) -> Dict[str, Any]:
         if n.kind in ("function", "endpoint")
     )
 
-    # Crude but useful cost estimate: each public function/class adds
-    # ~30 tokens to a full skeleton (signature line + docstring), each
-    # module header ~5. Order-of-magnitude is what the agent needs to
-    # decide "do I really want this whole thing in context?".
+    # Crude but useful cost estimate: each public function/class adds ~30 tokens to a full skeleton (signature.
     skeleton_tokens = n_modules * 5 + n_classes * 30 + n_functions * 30
 
     out: Dict[str, Any] = {
@@ -365,12 +312,7 @@ def tool_repo_summary(args: Dict[str, Any], ctx: Context) -> Dict[str, Any]:
 
 
 def tool_module_skeleton(args: Dict[str, Any], ctx: Context) -> Dict[str, Any]:
-    """Scoped skeleton — required ``prefix``, otherwise identical to
-    ``project_skeleton``. Lives as a separate tool name purely for
-    discoverability: the model is much more likely to reach for
-    "module_skeleton(prefix=…)" than to remember that
-    project_skeleton has an optional ``scope`` arg. Internally this
-    just delegates with ``scope`` set."""
+    """Scoped skeleton — required ``prefix``, otherwise identical to ``project_skeleton``."""
     prefix = args.get("prefix")
     if not prefix:
         # Mirror the JSON-RPC convention: surface a structured error
@@ -385,25 +327,7 @@ def tool_module_skeleton(args: Dict[str, Any], ctx: Context) -> Dict[str, Any]:
 
 
 def tool_project_skeleton(args: Dict[str, Any], ctx: Context) -> Dict[str, Any]:
-    """Return the project's API surface in one shot: per-module list of
-    classes (with bases + docstring + methods) and top-level functions
-    (with signature + docstring + caller count). **Bodies are not
-    included.**
-
-    Why this tool exists: a coding agent asked to do *anything* on an
-    unfamiliar codebase wastes most of its budget on "what is this
-    project shaped like?" — N rounds of ``list_dir`` + ``grep`` +
-    ``read_file`` to build a mental map. The static graph already
-    contains the answer (signatures, docstrings, edges) — we just
-    package it as one tight payload. One call to ``project_skeleton``
-    + a couple of ``find_call_sites`` for specific extractions is
-    typically enough mental map to drive a refactor without ever
-    reading a function body.
-
-    Output is text (markdown-ish), not JSON, because text is *much*
-    more token-efficient for the agent: ``def foo(x: int) -> str  #
-    [callers: 3]`` is ~12 tokens; the equivalent JSON object is ~40.
-    """
+    """Return the project's API surface in one shot: per-module list of classes (with bases + docstring + methods) and."""
     scope_filter = args.get("scope")  # e.g. "sim_search.transforms" → only that subtree
     include_private = bool(args.get("include_private", False))
     include_globals = bool(args.get("include_globals", False))
@@ -462,95 +386,66 @@ def tool_project_skeleton(args: Dict[str, Any], ctx: Context) -> Dict[str, Any]:
         elif n.kind == "global":
             by_module[mod_id]["globals"].append(n)
 
-    # Render compact text. Modules sorted alphabetically; within each,
-    # classes before functions before globals; within each section,
-    # alphabetical by line number then name.
+    # Render compact text.
     def _by_line(nodes: List[Node]) -> List[Node]:
         return sorted(nodes, key=lambda x: (x.line or 0, x.label or ""))
 
+    _, in_calls, _, _ = current_graph().adjacency()
+
+    def _caller_tag(nid: str) -> str:
+        c = len(in_calls.get(nid, ()))
+        return f"  [callers: {c}]" if c else ""
+
+    def _append_meta(node: Optional[Node], indent: str, *, cap: int = 0) -> None:
+        if not node:
+            return
+        if role := getattr(node, "role", None):
+            lines.append(f"{indent}⟶ {role}")
+        if node.docstring:
+            doc = node.docstring[:cap] + "…" if cap and len(node.docstring) > cap else node.docstring
+            lines.append(f"{indent}> {doc}")
+
     lines: List[str] = []
-    n_modules = 0
-    n_classes = 0
-    n_functions = 0
-    for mod_id in sorted(by_module.keys()):
+    n_modules = n_classes = n_functions = 0
+    for mod_id in sorted(by_module):
         bucket = by_module[mod_id]
-        if not (bucket["classes"] or bucket["functions"]
-                or (include_globals and bucket["globals"])):
+        if not (bucket["classes"] or bucket["functions"] or (include_globals and bucket["globals"])):
             continue
         n_modules += 1
         mod_node = module_nodes.get(mod_id)
-        rel_file = mod_node.file if mod_node else ""
         header = f"### {mod_id}"
-        if rel_file:
-            header += f"  ({rel_file})"
+        if mod_node and mod_node.file:
+            header += f"  ({mod_node.file})"
         if mod_node and mod_node.pattern:
             header += f"  [pattern: {', '.join(mod_node.pattern)}]"
         lines.append(header)
-        # Optional LLM-derived role line. Read defensively via getattr
-        # because ``Node`` doesn't declare ``role`` as a field —
-        # ``enrich_labels`` monkey-patches it onto labeled nodes only,
-        # so legacy ``Node(**asdict(node))`` round-trips still work.
-        mod_role = getattr(mod_node, "role", None) if mod_node else None
-        if mod_role:
-            lines.append(f"  ⟶ {mod_role}")
-        if mod_node and mod_node.docstring:
-            lines.append(f"  > {mod_node.docstring}")
+        _append_meta(mod_node, "  ")
 
         for c in _by_line(bucket["classes"]):
             n_classes += 1
-            sig = c.signature or ""
-            head = f"  class {c.label}{sig}  L{c.line}"
-            callers = len(incoming_edges(c.id, kinds=("call",)))
-            if callers:
-                head += f"  [callers: {callers}]"
-            if c.pattern:
-                head += f"  [pattern: {', '.join(c.pattern)}]"
-            lines.append(head)
-            # Class-level LLM role, same gating as module-level above.
-            cls_role = getattr(c, "role", None)
-            if cls_role:
-                lines.append(f"    ⟶ {cls_role}")
-            if c.docstring:
-                lines.append(f"    > {c.docstring}")
+            pat = f"  [pattern: {', '.join(c.pattern)}]" if c.pattern else ""
+            lines.append(f"  class {c.label}{c.signature or ''}  L{c.line}{_caller_tag(c.id)}{pat}")
+            _append_meta(c, "    ")
             for m in _by_line(methods_by_class.get(c.id, [])):
-                if not include_private and m.label.startswith("_") \
-                        and not m.label.startswith("__"):
+                if not include_private and m.label.startswith("_") and not m.label.startswith("__"):
                     continue
-                msig = m.signature or "()"
-                mline = f"    def {m.label}{msig}  L{m.line}"
-                mcallers = len(incoming_edges(m.id, kinds=("call",)))
-                if mcallers:
-                    mline += f"  [callers: {mcallers}]"
-                lines.append(mline)
+                lines.append(f"    def {m.label}{m.signature or '()'}  L{m.line}{_caller_tag(m.id)}")
                 if m.docstring:
-                    # methods get a tighter docstring cap to keep the
-                    # skeleton readable on big classes
                     doc = m.docstring[:120] + ("…" if len(m.docstring) > 120 else "")
                     lines.append(f"      > {doc}")
         for f in _by_line(bucket["functions"]):
             n_functions += 1
-            sig = f.signature or "()"
-            head = f"  def {f.label}{sig}  L{f.line}"
-            if f.kind == "endpoint" and f.route:
-                head += f"  @{f.route}"
-            callers = len(incoming_edges(f.id, kinds=("call",)))
-            if callers:
-                head += f"  [callers: {callers}]"
-            lines.append(head)
+            route = f"  @{f.route}" if f.kind == "endpoint" and f.route else ""
+            lines.append(f"  def {f.label}{f.signature or '()'}  L{f.line}{route}{_caller_tag(f.id)}")
             if f.docstring:
                 lines.append(f"    > {f.docstring}")
-            # Observed call-site literals — only render parameters that
-            # actually have a non-empty ``observed`` set, so unannotated
-            # / never-called helpers don't bloat the skeleton with
-            # ``observed: []`` placeholders.
-            obs_lines = format_observed_params(f)
-            for line in obs_lines:
-                lines.append(line)
+            lines.extend(format_observed_params(f))
         if include_globals:
-            for g in _by_line(bucket["globals"]):
-                ann = f": {g.annotation}" if g.annotation else ""
-                lines.append(f"  {g.label}{ann}  L{g.line}")
-        lines.append("")  # blank line between modules
+            lines.extend(
+                f"  {g.label}{f': {g.annotation}' if g.annotation else ''}  L{g.line}"
+                for g in _by_line(bucket["globals"])
+            )
+        lines.append("")
 
     body = "\n".join(lines).rstrip()
     return {
@@ -571,16 +466,7 @@ def tool_project_skeleton(args: Dict[str, Any], ctx: Context) -> Dict[str, Any]:
 
 
 def tool_survey(args: Dict[str, Any], ctx: Context) -> Dict[str, Any]:
-    """``mode=overview`` (compass); ``package`` + ``prefix`` (lens); ``full`` (atlas).
-
-    Also accepts ``level`` as a synonym for ``mode`` — the zoom-level
-    framing is more natural for a human calling the tool interactively
-    ("level=package" reads as "zoom to a package"), while ``mode`` is
-    the structurally correct name shared with every other dispatcher
-    tool.  We take whichever the caller sent so neither spelling
-    silently falls through to the ``overview`` default (which until
-    now hid a real NameError inside ``tool_repo_summary``).
-    """
+    """``mode=overview`` (compass); ``package`` + ``prefix`` (lens); ``full`` (atlas)."""
     mode = (args.get("mode") or args.get("level") or "overview").lower()
     if mode in ("overview", "compass", "map"):
         return tool_repo_summary({}, ctx)
@@ -604,9 +490,7 @@ def tool_survey(args: Dict[str, Any], ctx: Context) -> Dict[str, Any]:
 
 
 def tool_links(args: Dict[str, Any], ctx: Context) -> Dict[str, Any]:
-    # ``direction`` is accepted as a synonym for ``mode`` to match the
-    # natural phrasing (direction=callers/callees is how a human reads
-    # it); same forgiving-input rule as ``survey`` above.
+    # ``direction`` is accepted as a synonym for ``mode`` to match the natural phrasing.
     mode = (args.get("mode") or args.get("direction") or "callers").lower()
     if mode in ("callers", "inflow"):
         sub = {k: args[k] for k in ("id", "limit") if k in args}

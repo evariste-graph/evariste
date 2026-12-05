@@ -8,57 +8,22 @@ import re
 from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple
 
 if TYPE_CHECKING:
-    # ``Annotation`` is only used in string-form type hints inside the
-    # seek helpers below — guard the import so we don't pay an import
-    # cost in production paths that never touch the labelling pipeline.
+    # ``Annotation`` is only used in string-form type hints inside the seek helpers below — guard the import so.
     from evariste.graph.annotations import Annotation
 from evariste.mcp.context import Context, clip
 from evariste.mcp.graph_ops import ensure_node, incoming_edges, node_out, outgoing_edges
 from evariste.graph.model import current_graph
 from evariste.scanner.engine import Node
 
-# The original ``seek`` was a strict substring match against ``id`` /
-# ``label``. That worked for "I know roughly what the symbol is called"
-# queries (``Helper``, ``validate``) but fell over for *intent* queries
-# like ``"htf window length flexibility configurable"`` — five words,
-# none of which appear as a literal substring of any single qname.
-#
-# The agent will keep asking those questions because it's how a human
-# would describe the thing they want to find. So we widen the search:
-#
-#   1. Tokenise both the query and every node's searchable text. Match
-#      by per-token containment (any query token appearing in any
-#      node-token's prefix counts).
-#   2. Mine *every* searchable field on the node — id, label, route,
-#      docstring, signature, decorators, pattern tags, parameter names
-#      and type annotations — plus the petit-poucet annotations the
-#      labelling pass attached (``http_gate``, ``validator``,
-#      ``external_io``, agent-written notes, …). Annotations carry
-#      *intent*; the original substring search ignored them entirely.
-#   3. Score and rank. Hits in the *label* and *annotation labels*
-#      count more than hits buried in a docstring's prose so the agent
-#      doesn't have to skim 50 noise matches to find the one whose
-#      *primary identity* is the thing it asked for.
-#
-# Backward compat: a single-token query that exactly matches a node id
-# substring (the old behaviour) still ranks first, because token
-# matching subsumes substring matching for short queries.
+# The original ``seek`` was a strict substring match against ``id`` / ``label``.
 
-# Stopwords — kept tiny and English-only on purpose; we're not building
-# a search engine, just trimming the most useless tokens from queries
-# like "what is the function that handles auth". Anything more
-# elaborate would mean tracking false-positive lists per language.
+# Stopwords — kept tiny and English-only on purpose; we're not building a search engine, just trimming the.
 _SEEK_STOPWORDS = frozenset({
     "the", "a", "an", "and", "or", "of", "to", "for", "in", "on",
     "is", "are", "be", "this", "that", "it", "with", "by", "as",
 })
 
-# Per-field weight when computing a node's score. Hits in a "tag-like"
-# field (label, annotation labels, route) outweigh hits in long-form
-# text (docstring, signature) so a node whose *named identity* matches
-# the query ranks above one where the query just happens to appear in
-# a sentence somewhere. Numbers are heuristic; the relative ordering is
-# the contract, not the exact values.
+# Per-field weight when computing a node's score.
 _SEEK_W_LABEL  = 5      # node.label match (the user-facing name)
 _SEEK_W_ANNOT  = 4      # petit-poucet annotation label
 _SEEK_W_ID     = 3      # any segment of the dotted id
@@ -76,31 +41,13 @@ _SEEK_FIELD_WEIGHT = {
 
 
 def _seek_tokenize(text: str) -> List[str]:
-    """Split ``text`` into normalised search tokens.
-
-    Splitting strategy:
-
-    *   Break on every non-alphanumeric (so punctuation, spaces, dotted
-        ids all decompose).
-    *   Further break runs of letters at camelCase / PascalCase
-        boundaries (``getUserById`` → ``get`` ``user`` ``by`` ``id``)
-        and at digit boundaries (``ema200`` → ``ema`` ``200``).
-    *   Lowercase, drop tokens shorter than 2 characters and stopwords.
-
-    The same tokenizer is used on the query and on every searchable
-    field, so an agent's query token (``configurable``) hits a Python
-    parameter named ``configurable_window`` whether or not a substring
-    walker would have found it.
-    """
+    """Split ``text`` into normalised search tokens."""
     if not text:
         return []
     pieces = re.findall(r"[A-Za-z]+|\d+", text)
     out: List[str] = []
     for p in pieces:
         # Split CamelCase: ``getUserId`` → ``get``, ``User``, ``Id``.
-        # The regex emits one match per word: a leading uppercase run
-        # ("HTTP") OR a capital + lowercase ("User") OR a lowercase run
-        # ("get"). Lowercased after.
         for w in re.findall(r"[A-Z]+(?=[A-Z][a-z])|[A-Z]?[a-z]+|[A-Z]+|\d+", p):
             wl = w.lower()
             if len(wl) < 2:
@@ -169,16 +116,7 @@ def _static_node_fields(
 def collect_edge_annotations(
     source_id: str, target_id: str, edge_kind: str,
 ) -> List[Dict[str, Any]]:
-    """Best-effort lookup of edge annotations for one directed edge,
-    returning JSON-ready dicts (``to_dict()`` already drops empty
-    ``notes``). Returns ``[]`` when no index is bound or no
-    annotations exist for the edge.
-
-    Called from the per-site builders in ``trace`` / ``callers`` /
-    ``callees`` so an un-annotated graph pays effectively nothing
-    (one dict lookup + one empty-list return), while an annotated
-    edge gets its memory surfaced inline next to the call site.
-    """
+    """Best-effort lookup of edge annotations for one directed edge, returning JSON-ready dicts (``to_dict()`` already."""
     try:
         from evariste.scanner.engine import current_edge_annotations
         anns = current_edge_annotations().get(
@@ -189,11 +127,7 @@ def collect_edge_annotations(
         return []
 
 
-# Tiebreaker for kinds — used when two nodes score equally. We prefer
-# *concrete* surfaces: an endpoint (the agent can hit it) ranks above
-# a class (an agent might rename it) ranks above a free function ranks
-# above a module ranks above a global. Order is reversed sort-friendly
-# (lower number = higher priority).
+# Tiebreaker for kinds — used when two nodes score equally.
 _SEEK_KIND_PRIORITY = {
     "endpoint": 0,
     "class":    1,
@@ -222,17 +156,7 @@ def _ann_fingerprint(ann_map: Dict[str, List["Annotation"]]) -> tuple:
 
 
 def _get_search_index(graph: Any, ann_map: Dict[str, List["Annotation"]]) -> Dict[str, Any]:
-    """Build or reuse a per-Graph inverted index for ``tool_search_symbols``.
-
-    Index layout:
-      * ``postings``: ``token -> [(node_id, field_idx, field_weight)]``
-      * ``prefix3``: ``token[:3] -> [distinct_tokens_starting_with_prefix]``
-      * ``total_all``: count of non-empty indexed nodes
-      * ``total_by_kind``: ``kind -> count``
-
-    Invalidated automatically whenever ``graph._mutation_version``,
-    ``len(graph.nodes)``, or the annotation fingerprint changes.
-    """
+    """Build or reuse a per-Graph inverted index for ``tool_search_symbols``."""
     sig = (
         getattr(graph, "_mutation_version", 0),
         len(graph.nodes),
@@ -278,12 +202,7 @@ def _get_search_index(graph: Any, ann_map: Dict[str, List["Annotation"]]) -> Dic
 
 
 def tool_search_symbols(args: Dict[str, Any], ctx: Context) -> Dict[str, Any]:
-    """Fuzzy multi-token search over every searchable field on a node,
-    including petit-poucet annotations.
-
-    Uses a cached inverted index on ``Graph`` so queries touch only matching
-    postings (``O(|postings(Q)|)``) instead of scanning all ``|V|`` nodes.
-    """
+    """Fuzzy multi-token search over every searchable field on a node, including petit-poucet annotations."""
     raw_query = (args.get("query") or args.get("request") or args.get("q") or "").strip()
     if not raw_query:
         raise ValueError("query is required and must be non-empty")
@@ -456,10 +375,7 @@ def tool_get_node(args: Dict[str, Any], ctx: Context) -> Dict[str, Any]:
         ]
     if node.http_calls:
         out["http_calls"] = list(node.http_calls)
-    # Petit poucet: surface any auto-derived labels for this node
-    # (e.g. ``http_gate``, ``validator``, ``external_io``). Empty
-    # list omitted entirely so a node with no annotations doesn't
-    # carry a useless ``"annotations": []`` field in its JSON.
+    # Petit poucet: surface any auto-derived labels for this node (e.g. ``http_gate``, ``validator``.
     try:
         from evariste.scanner.engine import current_annotations as _ann
         anns = _ann().get(node.id, [])

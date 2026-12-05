@@ -1,9 +1,4 @@
-"""account profile fields and the payer of each chat turn
-
-Revision ID: 0002
-Revises: 0001
-Create Date: 2026-10-29 13:20:00
-"""
+"""account profile fields and the payer of each chat turn"""
 from __future__ import annotations
 
 from typing import Sequence, Union

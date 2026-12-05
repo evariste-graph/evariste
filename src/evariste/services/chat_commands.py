@@ -1,11 +1,4 @@
-"""Évariste's own actions asked for in the chat: push, push to main, start
-or stop the preview. They run directly, like their buttons, with no model
-call and no change map. Anything else is a turn for the model.
-
-A message is a command only when every word is the action, a repo, or
-filler ("please push the branch", "push admin-portal to main"), so a
-request that mentions pushing ("why does the push fail") stays a turn.
-"""
+"""Évariste's own actions asked for in the chat: push, push to main, start or stop the preview."""
 from __future__ import annotations
 
 import re
@@ -100,9 +93,7 @@ def parse(text: str, repos: Sequence[str]) -> Optional[Command]:
 
 
 def requested_push_command(text: str, repos: Sequence[str] = ()) -> Optional[Command]:
-    """Detect when a multi-part chat turn also asks Évariste to commit & push
-    (e.g. 'Commit and push all branches and main, and make sure production has
-    all the test data'). Returns ``Command('push' | 'push_main')`` or ``None``."""
+    """Detect when a multi-part chat turn also asks Évariste to commit & push (e.g. 'Commit and push all branches and main."""
     if not text or _NEGATED_PUSH_RE.search(text):
         return None
     direct = parse(text, repos)
