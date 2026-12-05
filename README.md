@@ -178,4 +178,4 @@ Six languages, one graph. The goal is to go a bit past a stock tree-sitter, so t
 Licensed under the **[Apache License, Version 2.0](./LICENSE)**. See [`NOTICE`](./NOTICE) for attribution details.
 
 - **Any use.** Use, modify, redistribute, and self-host it, including in company products and internal tools. Apache-2.0 includes an explicit patent grant.
-- **Hosted service.** Anyone may run it as a hosted service. Évariste's own hosted team workspaces are at **[evariste.co](https://evariste.co)**. Questions: **[licensing@evariste.co](mailto:n@evariste.co)**.
+- **Hosted service.** Anyone may run it as a hosted service. Évariste's own hosted team workspaces are at **[evariste.co](https://evariste.co)**. Questions: **[n@evariste.co](mailto:n@evariste.co)**.
