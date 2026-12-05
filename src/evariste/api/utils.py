@@ -17,14 +17,6 @@ def _registration_enabled() -> bool:
     return os.getenv("EVARISTE_PUBLIC_SIGNUP") == "1"
 
 
-def _mask(s: Optional[str], keep: int = 6) -> Optional[str]:
-    if not s:
-        return None
-    if len(s) <= keep + 3:
-        return s[:3] + "…"
-    return s[:keep] + "…"
-
-
 def _hash_ip(request: Request) -> Optional[str]:
     xff = request.headers.get("x-forwarded-for")
     ip = (xff.split(",")[0] if xff else "").strip() or (

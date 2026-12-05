@@ -166,14 +166,6 @@ def _static_node_fields(
     return packed
 
 
-def _token_in_field(tok: str, fset: frozenset, fpref: frozenset, ftuple: Tuple[str, ...]) -> bool:
-    if tok in fset:
-        return True
-    if len(tok) < 3 or tok[:3] not in fpref:
-        return False
-    return any(ft.startswith(tok) for ft in ftuple)
-
-
 def collect_edge_annotations(
     source_id: str, target_id: str, edge_kind: str,
 ) -> List[Dict[str, Any]]:

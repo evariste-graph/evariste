@@ -603,13 +603,6 @@ def start(
     return session
 
 
-def running_projects(tenant_id: str) -> List[str]:
-    """The account's projects with a live preview up."""
-    with _LOCK:
-        keys = [k for k in _SESSIONS if k[0] == tenant_id]
-    return [p for t, p in keys if current(t, p) is not None]
-
-
 def run(
     *,
     tenant_id: str,
@@ -1026,33 +1019,6 @@ def reapply_env(
     return restarted
 
 
-def rebuild_mobile(tenant_id: str, project_id: str,
-                   recipes: Optional[Dict[str, Any]] = None) -> int:
-    """Rebuild the running preview's mobile apps, which serve a build and
-    do not reload edits. Each keeps its port, so its Live URL holds.
-    Returns how many were relaunched."""
-    session = current(tenant_id, project_id)
-    if session is None:
-        return 0
-    done = 0
-    for svc in list(session.services):
-        if current(tenant_id, project_id) is not session:
-            break
-        if svc.kind not in MOBILE_KINDS:
-            continue
-        _end(session, svc)
-        path = Path(svc.cwd)
-        spec = _spec_for(svc.repo, path, svc.base or "/", recipes) or detect(path, svc.base)
-        if spec is None:
-            continue
-        fresh = _launch(session, svc.repo, path, spec, svc.base, session.envs.get(svc.repo, {}),
-                        routes=svc.routes, branch=svc.branch, port=svc.port)
-        if fresh is not None:
-            _replace_service(session, svc, fresh)
-            done += 1
-    return done
-
-
 @dataclass
 class _Spec:
     kind: str
@@ -1236,28 +1202,6 @@ def ensure_dotnet(version: str = "8.0") -> Tuple[str, Path, Dict[str, str]]:
     root, env = rt.ensure("dotnet", version)
     ef = rt.dotnet_ef_path(version)
     return str(root / "dotnet"), ef, env
-
-
-def _dotnet_cmd(web: Path, version: str = "8.0") -> List[str]:
-    """Run ``dotnet watch run`` with the project's chosen .NET channel."""
-    try:
-        ensure_dotnet(version)
-    except RuntimeError:
-        pass  # script below still self-heals on first Live start
-    sdk = tools_dir() / "dotnet" / version
-    proj = shlex.quote(str(web))
-    sdk_q = shlex.quote(str(sdk))
-    bin_q = shlex.quote(str(sdk / "dotnet"))
-    channel_q = shlex.quote(version)
-    script = (
-        f"D={bin_q}; "
-        f'if [ ! -x "$D" ]; then echo "Fetching the .NET {version} SDK (first run only)…"; '
-        f"mkdir -p {sdk_q} && "
-        f"curl -fsSL https://dot.net/v1/dotnet-install.sh | bash -s -- --channel {channel_q} --install-dir {sdk_q} || exit 1; fi; "
-        f'export DOTNET_ROOT={sdk_q}; '
-        f'exec "$D" watch run --no-launch-profile --project {proj} --urls http://127.0.0.1:{{port}}'
-    )
-    return ["sh", "-c", script]
 
 
 def _flutter_cmd() -> List[str]:

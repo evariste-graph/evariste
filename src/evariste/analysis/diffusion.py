@@ -419,7 +419,7 @@ class MonitoringTracer:
         return nid
 
     def _on_return(self, code: Any) -> bool:
-        nid = self._code_nid.get(code) or self._resolve_code(code)
+        nid = self._resolve_code(code)
         if not nid:
             return False
         stk = self._stack()
@@ -441,7 +441,7 @@ class MonitoringTracer:
         return True
 
     def _on_raise(self, code: Any) -> None:
-        nid = self._code_nid.get(code) or self._resolve_code(code)
+        nid = self._resolve_code(code)
         stk = self._stack()
         if nid and len(stk) >= 2 and stk[-1] == nid:
             _trans, errs, _shapes = self._run_buf()

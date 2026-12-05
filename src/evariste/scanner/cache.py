@@ -93,11 +93,6 @@ def _cache_dir(roots: Iterable[Path]) -> Path:
     return cache_root() / f"{name}-{digest}"
 
 
-def _cache_file(roots: Iterable[Path], fingerprint: str) -> Path:
-    """``<root name>-<hash of all roots>`` keeps two projects named ``app`` apart."""
-    return _cache_dir(roots) / f"{fingerprint}.json"
-
-
 def serialize_graph(graph: Graph, *, sources: bool = True) -> Dict[str, Any]:
     """Graph → JSON-friendly dict, as stored in the cache and uploaded.
 

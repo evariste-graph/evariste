@@ -304,27 +304,21 @@ def _count_module_globals_tsx(src: str) -> int:
     return len(_TS_TOP_LET.findall(src)) + len(_TS_TOP_VAR.findall(src))
 
 
-def _count_tsx_comment_lines(lines: List[str], src: str) -> int:
-    """Count lines dominated by ``//`` and lines inside ``/* ... */``.
-
-    Not a lexer — we just approximate so the ``lines_code`` ratio in
-    the audit matches reader intuition. Blank lines inside a block
-    comment are intentionally counted as comment lines.
-    """
-    n = sum(1 for l in lines if l.lstrip().startswith("//"))
+def _count_tsx_comment_lines(lines: List[str]) -> int:
+    """Count ``//`` and ``/* ... */`` comment lines in a single pass."""
+    n = 0
     in_block = False
     for ln in lines:
         s = ln.strip()
-        if not in_block:
-            if "/*" in s:
-                in_block = True
-                n += 1
-                if "*/" in s[s.index("/*") + 2:]:
-                    in_block = False
-        else:
+        if in_block:
             n += 1
             if "*/" in s:
                 in_block = False
+        elif s.startswith("//"):
+            n += 1
+        elif "/*" in s:
+            n += 1
+            in_block = "*/" not in s[s.index("/*") + 2:]
     return n
 
 
@@ -741,7 +735,7 @@ def audit_file(path: Path) -> AuditReport:
     # we approximate by also counting lines inside ``/* ... */``
     # spans. Cheap enough for an audit; precise enough for ratios.
     if is_tsx:
-        lines_comment = _count_tsx_comment_lines(src_lines, src)
+        lines_comment = _count_tsx_comment_lines(src_lines)
         lines_code = lines_total - lines_blank - lines_comment
 
     report = AuditReport(

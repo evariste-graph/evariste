@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Any, Dict, List
+from typing import Any, Dict, Iterable, List
 
 from evariste.mcp.context import Context, clip
 from evariste.mcp.graph_ops import (
@@ -413,10 +413,8 @@ def _single_excerpt(node_id: str, args: Dict[str, Any], ctx: Context) -> Dict[st
         payload["file"] = rel_path(payload["file"], g)
     # Drop verbose inspector-only dicts (variables, docstring duplicate, code
     # smells) from MCP excerpt responses so LLMs pay only for the source lines.
-    payload.pop("variables", None)
-    payload.pop("docstring", None)
-    payload.pop("issues", None)
-    payload.pop("code_format", None)
+    for key in ("variables", "docstring", "issues", "code_format"):
+        payload.pop(key, None)
     sig = payload.get("signature")
     if isinstance(sig, dict):
         di_params = [
@@ -437,35 +435,29 @@ def _single_excerpt(node_id: str, args: Dict[str, Any], ctx: Context) -> Dict[st
     lines = raw.split("\n")
     start_ln = int(payload.get("start_line") or 1)
     end_ln = int(payload.get("end_line") or (start_ln + len(lines) - 1))
-    req_start = args.get("start_line")
-    req_end = args.get("end_line")
-    slice_lo = 0
-    slice_hi = len(lines)
-    if req_start is not None:
-        try:
-            slice_lo = max(0, int(req_start) - start_ln)
-        except (TypeError, ValueError):
-            pass
-    if req_end is not None:
-        try:
-            slice_hi = min(len(lines), int(req_end) - start_ln + 1)
-        except (TypeError, ValueError):
-            pass
 
+    def _bound(val: Any, default: int, delta: int) -> int:
+        if val is None:
+            return default
+        try:
+            return int(val) - start_ln + delta
+        except (TypeError, ValueError):
+            return default
+
+    slice_lo = max(0, _bound(args.get("start_line"), 0, 0))
+    slice_hi = min(len(lines), _bound(args.get("end_line"), len(lines), 1))
+    eff_hi = max(slice_lo, slice_hi)
     eff_start = start_ln + slice_lo
-    eff_end = min(end_ln, start_ln + max(slice_lo, slice_hi) - 1) if slice_hi > slice_lo else eff_start
-    sliced_lines = lines[slice_lo:max(slice_lo, slice_hi)]
-    sliced_raw = "\n".join(sliced_lines)
+    eff_end = min(end_ln, start_ln + eff_hi - 1) if slice_hi > slice_lo else eff_start
     full_hash = source_hash(raw)
 
     want_skeleton = (args.get("skeleton") is True) or (args.get("full") is False)
     want_mode = "skeleton" if want_skeleton else "full"
-    force = bool(args.get("force"))
 
     # Per-session / per-turn deduplication: if the exact unchanged source
     # covering this line range was already shown at equal-or-higher detail,
     # return a 1-line pointer instead of re-sending kilobytes of code.
-    if not force:
+    if not args.get("force"):
         prev = ctx.check_shown(
             node_id,
             start_line=eff_start,
@@ -490,71 +482,44 @@ def _single_excerpt(node_id: str, args: Dict[str, Any], ctx: Context) -> Dict[st
                 ),
             }
 
+    file_str = str(payload.get("file") or "")
+    actual_mode = "full"
     if want_skeleton:
         rows, compressed = compress_skeleton(
-            sliced_raw, file=str(payload.get("file") or ""), start_line=eff_start,
+            "\n".join(lines[slice_lo:eff_hi]), file=file_str, start_line=eff_start,
         )
         payload["code"] = "\n".join(
-            (f"{ln}\t{txt}" if ln is not None else f"…\t{txt}")
-            for ln, txt in rows
+            f"{ln if ln is not None else '…'}\t{txt}" for ln, txt in rows
         )
         actual_mode = "skeleton" if compressed else "full"
         payload["mode"] = actual_mode
-        if slice_lo > 0 or slice_hi < len(lines):
-            payload["start_line"] = eff_start
-            payload["end_line"] = eff_end
-        ctx.record_shown(
-            node_id,
-            file=str(payload.get("file") or ""),
-            start_line=eff_start,
-            end_line=eff_end,
-            mode=actual_mode,
-            source="excerpt",
-            sha1=full_hash,
-        )
-        return payload
+    else:
+        indices: Iterable[int] = range(slice_lo, eff_hi)
+        if args.get("strip_docstring"):
+            try:
+                import ast as _ast
+                for node in _ast.parse(raw).body:
+                    if isinstance(node, (_ast.FunctionDef, _ast.AsyncFunctionDef)):
+                        if (node.body and isinstance(node.body[0], _ast.Expr)
+                                and isinstance(node.body[0].value, _ast.Constant)
+                                and isinstance(node.body[0].value.value, str)):
+                            ds_start = node.body[0].lineno - 1
+                            ds_end = (node.body[0].end_lineno or ds_start + 1) - 1
+                            indices = [i for i in indices if i < ds_start or i > ds_end]
+                        break
+            except Exception:
+                pass
+        payload["code"] = "\n".join(f"{start_ln + i}\t{lines[i]}" for i in indices)
 
-    if args.get("strip_docstring"):
-        try:
-            import ast as _ast
-            tree = _ast.parse(raw)
-            for node in tree.body:
-                if isinstance(node, (_ast.FunctionDef, _ast.AsyncFunctionDef)):
-                    if (node.body and isinstance(node.body[0], _ast.Expr)
-                            and isinstance(node.body[0].value, _ast.Constant)
-                            and isinstance(node.body[0].value.value, str)):
-                        ds_start = node.body[0].lineno - 1
-                        ds_end = (node.body[0].end_lineno or ds_start + 1) - 1
-                        kept = [
-                            i for i in range(slice_lo, max(slice_lo, slice_hi))
-                            if i < ds_start or i > ds_end
-                        ]
-                        payload["code"] = "\n".join(f"{start_ln + i}\t{lines[i]}" for i in kept)
-                        ctx.record_shown(
-                            node_id,
-                            file=str(payload.get("file") or ""),
-                            start_line=eff_start,
-                            end_line=eff_end,
-                            mode="full",
-                            source="excerpt",
-                            sha1=full_hash,
-                        )
-                        return payload
-                    break
-        except Exception:
-            pass
-
-    indices = range(slice_lo, max(slice_lo, slice_hi))
-    payload["code"] = "\n".join(f"{start_ln + i}\t{lines[i]}" for i in indices)
     if slice_lo > 0 or slice_hi < len(lines):
         payload["start_line"] = eff_start
         payload["end_line"] = eff_end
     ctx.record_shown(
         node_id,
-        file=str(payload.get("file") or ""),
+        file=file_str,
         start_line=eff_start,
         end_line=eff_end,
-        mode="full",
+        mode=actual_mode,
         source="excerpt",
         sha1=full_hash,
     )

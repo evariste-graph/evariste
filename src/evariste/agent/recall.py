@@ -605,60 +605,7 @@ def _repo_of(graph: Graph, node_id: str, root: str = "") -> str:
     return ""
 
 
-def _graph_root(graph: Graph) -> str:
-    """Folder holding every scanned file, so paths print repo-relative."""
-    import os
-
-    files = [n.file for n in graph.nodes.values() if n.file and os.path.isabs(n.file)]
-    if not files:
-        return ""
-    try:
-        root = os.path.commonpath(files)
-    except ValueError:
-        return ""
-    root = root if not os.path.isfile(root) else os.path.dirname(root)
-    # A few files from outside the workspace must not pull the root up
-    # to $HOME: descend while one folder holds nearly every file.
-    while True:
-        heads: Dict[str, int] = {}
-        for f in files:
-            if f.startswith(root + os.sep):
-                rest = f[len(root) + 1:]
-                if os.sep in rest:
-                    head = rest.split(os.sep, 1)[0]
-                    heads[head] = heads.get(head, 0) + 1
-        if not heads:
-            break
-        head, count = max(heads.items(), key=lambda kv: kv[1])
-        if count * 10 < len(files) * 9:
-            break
-        root = os.path.join(root, head)
-    # One repo: print paths from its root, where the agent's shell is.
-    # Only when every file sits in that same repo: a folder of checkouts
-    # (each with its own .git) keeps the folder, and a $HOME that is
-    # itself a git repo must not swallow them.
-    repo_roots = {_git_root(os.path.dirname(f)) for f in files}
-    if len(repo_roots) == 1:
-        only = next(iter(repo_roots))
-        if only and root.startswith(only):
-            return only
-    return root
-
-
-def _git_root(folder: str, _cache: Dict[str, str] = {}) -> str:
-    """Nearest folder at or above ``folder`` holding ``.git``; '' if none."""
-    import os
-
-    if folder in _cache:
-        return _cache[folder]
-    probe, found = folder, ""
-    while probe and probe != os.path.dirname(probe):
-        if os.path.exists(os.path.join(probe, ".git")):
-            found = probe
-            break
-        probe = os.path.dirname(probe)
-    _cache[folder] = found
-    return found
+from evariste.graph.paths import _git_root, compute_graph_root as _graph_root
 
 
 def _step(graph: Graph, root: str, node_id: str, role: str,

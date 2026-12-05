@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import ast
 import hashlib
+import os
 import re
 import textwrap
 from typing import List, Optional, Set, Tuple
@@ -328,37 +329,28 @@ def compress_skeleton(
     ``was_compressed=False``.
     """
     lines = code.splitlines()
+    verbatim = lambda: ([(start_line + i, ln) for i, ln in enumerate(lines)], False)
     if len(lines) < min_lines:
-        return [(start_line + i, ln) for i, ln in enumerate(lines)], False
+        return verbatim()
 
-    ext = ""
-    if file:
-        dot = file.rfind(".")
-        if dot != -1:
-            ext = file[dot:].lower()
-
-    keep: Optional[Set[int]] = None
+    ext = os.path.splitext(file)[1].lower() if file else ""
     comment_prefix = "#"
     if ext == ".py" or (not ext and re.search(r"^\s*(?:async\s+)?(?:def|class)\s+", code, re.M)):
         keep = _python_keep_indices(lines)
-        comment_prefix = "#"
     elif ext in _BRACE_EXTS:
-        keep = _treesitter_keep_indices(lines, ext)
-        if keep is None:
-            keep = _brace_keep_indices(lines)
+        keep = _treesitter_keep_indices(lines, ext) or _brace_keep_indices(lines)
         comment_prefix = "//"
     else:
-        # Generic fallback: try Python AST first, else brace heuristic
         keep = _python_keep_indices(lines)
         if keep is None:
             keep = _brace_keep_indices(lines)
             comment_prefix = "//"
 
     if not keep:
-        return [(start_line + i, ln) for i, ln in enumerate(lines)], False
+        return verbatim()
 
     rows = _collapse_runs(lines, keep, start_line, comment_prefix)
     # Only claim skeleton compression when it materially shrinks the output
     if len(rows) > len(lines) * (1.0 - _MIN_SAVINGS_RATIO):
-        return [(start_line + i, ln) for i, ln in enumerate(lines)], False
+        return verbatim()
     return rows, True
