@@ -187,11 +187,18 @@ class _DartVisitor:
                  end: Optional[TSNode] = None, signature: Optional[str] = None,
                  decorators: Optional[List[str]] = None,
                  pattern: Optional[List[str]] = None) -> None:
+        from evariste.scanner.ast_utils import build_ast_path, extract_ts_literals
+        end_node = end or node
         self.graph.add_node(Node(
             id=qname, label=label, kind=kind, file=self.file,
-            line=self.line(node), end_line=(end or node).end_point[0] + 1,
+            line=self.line(node), end_line=end_node.end_point[0] + 1,
             parent=self.scope, signature=signature,
             decorators=decorators or [], pattern=pattern or None,
+            start_byte=node.start_byte,
+            end_byte=end_node.end_byte,
+            ast_kind=node.type,
+            ast_path=build_ast_path(self._scope, node.type, label),
+            literals=extract_ts_literals(end_node, self.source),
         ))
         self.graph.add_edge(Edge(source=self.scope, target=qname, kind="contains"))
 

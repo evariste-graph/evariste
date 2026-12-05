@@ -265,11 +265,17 @@ class _CsVisitor:
     def _add_class(self, qname: str, name: str, node: TSNode,
                    *, decorators: Optional[List[str]] = None,
                    signature: Optional[str] = None) -> None:
+        from evariste.scanner.ast_utils import build_ast_path, extract_ts_literals
         self.graph.add_node(Node(
             id=qname, label=name, kind="class",
             file=self.file, line=self._line(node),
             end_line=self._end_line(node), parent=self._current,
             signature=signature, decorators=decorators or [],
+            start_byte=node.start_byte,
+            end_byte=node.end_byte,
+            ast_kind=node.type,
+            ast_path=build_ast_path(self._scope, node.type, name),
+            literals=extract_ts_literals(node, self.source),
         ))
         if self._current is not None:
             self.graph.add_edge(Edge(
@@ -280,12 +286,18 @@ class _CsVisitor:
                     signature: Optional[str],
                     decorators: List[str],
                     route: Optional[str]) -> None:
+        from evariste.scanner.ast_utils import build_ast_path, extract_ts_literals
         kind = "endpoint" if route else "function"
         self.graph.add_node(Node(
             id=qname, label=name, kind=kind,
             file=self.file, line=self._line(node),
             end_line=self._end_line(node), parent=self._current,
             signature=signature, decorators=decorators, route=route,
+            start_byte=node.start_byte,
+            end_byte=node.end_byte,
+            ast_kind=node.type,
+            ast_path=build_ast_path(self._scope, node.type, name),
+            literals=extract_ts_literals(node, self.source),
         ))
         if self._current is not None:
             self.graph.add_edge(Edge(

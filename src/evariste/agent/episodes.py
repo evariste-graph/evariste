@@ -6,11 +6,13 @@ to the post-edit ``rescan`` graph diff, without writing files to client repos.
 from __future__ import annotations
 
 import hashlib
+import os
 import re
 import threading
 import time
 from collections import deque
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import TYPE_CHECKING, Any, Deque, Dict, Iterable, List, Optional, Sequence, Set, Tuple
 
 from evariste.graph.annotations import is_test_file
@@ -255,6 +257,26 @@ def extract_touched_ids(args: Dict[str, Any], payload: Any) -> List[str]:
     return list(dict.fromkeys(out))[:8]
 
 
+def _episodes_local_store(graph: Optional[Graph]) -> Optional[Any]:
+    """Infer a local SQLite knowledge store from ``graph``'s file paths when running in OSS mode."""
+    if graph is None:
+        return None
+    try:
+        from evariste.graph.knowledge import local_knowledge_store
+        files = [n.file for n in graph.nodes.values() if n.file and Path(n.file).is_file()]
+        if not files:
+            return None
+        common = Path(os.path.commonpath(files))
+        root = common if common.is_dir() else common.parent
+        # Walk up to repo root if a .git or .evariste folder exists nearby
+        for cand in (root, *root.parents[:4]):
+            if (cand / ".git").exists() or (cand / ".evariste").exists():
+                return local_knowledge_store(cand)
+        return local_knowledge_store(root)
+    except Exception:
+        return None
+
+
 def start_episode(
     *,
     query: str,
@@ -300,7 +322,20 @@ def start_episode(
             motif=motif,
             tool_calls=[{"tool": "recall", "ids": preds[:12], "ts": int(time.time())}],
         ))
-        return eid
+    local_ks = _episodes_local_store(graph)
+    if local_ks is not None:
+        try:
+            local_ks.start_episode(
+                episode_id=eid,
+                query=query,
+                predicted_nodes=preds,
+                confidence=float(confidence),
+                motif=motif,
+                stream=stream,
+            )
+        except Exception:
+            pass
+    return eid
 
 
 def record_tool_step(
@@ -370,6 +405,7 @@ def close_open_episode(
         return closed.to_dict() if closed is not None else None
 
     tid = tenant_id or "local"
+    local_ks = _episodes_local_store(new_graph)
     with _MEM_LOCK:
         for ep in reversed(_MEM_EPISODES):
             if ep.tenant_id == tid and ep.stream == stream and ep.status == "open":
@@ -380,6 +416,13 @@ def close_open_episode(
                 ep.precision = hits / max(1, len(pred_set))
                 ep.recall_rate = hits / max(1, len(truth_set))
                 ep.status = "closed"
+                if local_ks is not None:
+                    try:
+                        local_ks.close_latest_episode(
+                            changed_nodes=truth, motif=motif, stream=stream,
+                        )
+                    except Exception:
+                        pass
                 return {
                     "id": ep.id,
                     "motif": ep.motif,
@@ -387,6 +430,13 @@ def close_open_episode(
                     "precision": ep.precision,
                     "recall_rate": ep.recall_rate,
                 }
+    if local_ks is not None:
+        try:
+            return local_ks.close_latest_episode(
+                changed_nodes=truth, motif=motif, stream=stream,
+            )
+        except Exception:
+            pass
     return None
 
 
@@ -410,10 +460,23 @@ def learned_episode_prior(
                 rows.append((ep.query, list(ep.changed_nodes), ep.motif))
     else:
         tid = tenant_id or "local"
+        seen_keys: Set[Tuple[str, Tuple[str, ...]]] = set()
         with _MEM_LOCK:
             for ep in reversed(_MEM_EPISODES):
                 if ep.tenant_id == tid and ep.status == "closed" and ep.changed_nodes:
+                    k = (ep.query, tuple(ep.changed_nodes))
+                    seen_keys.add(k)
                     rows.append((ep.query, list(ep.changed_nodes), ep.motif))
+        local_ks = _episodes_local_store(graph)
+        if local_ks is not None and local_ks.db_path.is_file():
+            try:
+                for q_str, changed, motif in local_ks.list_closed_episodes(stream=stream, limit=60):
+                    k = (q_str, tuple(changed))
+                    if k not in seen_keys:
+                        seen_keys.add(k)
+                        rows.append((q_str, changed, motif))
+            except Exception:
+                pass
 
     boosts: Dict[str, float] = {}
     motif_votes: Dict[str, float] = {}

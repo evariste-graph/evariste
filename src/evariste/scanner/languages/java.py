@@ -358,11 +358,17 @@ class _JavaVisitor:
     def _add_class(self, qname: str, name: str, node: TSNode,
                    bases: Optional[str] = None,
                    decorators: Optional[List[str]] = None) -> None:
+        from evariste.scanner.ast_utils import build_ast_path, extract_ts_literals
         self.graph.add_node(Node(
             id=qname, label=name, kind="class",
             file=self.file, line=self._line(node),
             end_line=self._end_line(node), parent=self._current,
             signature=bases, decorators=decorators or [],
+            start_byte=node.start_byte,
+            end_byte=node.end_byte,
+            ast_kind=node.type,
+            ast_path=build_ast_path(self._scope, node.type, name),
+            literals=extract_ts_literals(node, self.source),
         ))
         # Skip the contains edge when the class is at file root with
         # no package — there's no parent node to point from.
@@ -374,12 +380,18 @@ class _JavaVisitor:
     def _add_method(self, qname: str, name: str, node: TSNode, *,
                     signature: Optional[str], decorators: List[str],
                     route: Optional[str]) -> None:
+        from evariste.scanner.ast_utils import build_ast_path, extract_ts_literals
         kind = "endpoint" if route else "function"
         self.graph.add_node(Node(
             id=qname, label=name, kind=kind,
             file=self.file, line=self._line(node),
             end_line=self._end_line(node), parent=self._current,
             signature=signature, decorators=decorators, route=route,
+            start_byte=node.start_byte,
+            end_byte=node.end_byte,
+            ast_kind=node.type,
+            ast_path=build_ast_path(self._scope, node.type, name),
+            literals=extract_ts_literals(node, self.source),
         ))
         if self._current is not None:
             self.graph.add_edge(Edge(

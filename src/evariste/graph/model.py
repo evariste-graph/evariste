@@ -111,6 +111,16 @@ class Node:
     # or ``raise`` inside the handler), which is the single highest-
     # signal gap in triageable error reporting.
     except_blocks: Optional[List[dict]] = None
+    # Exact AST address captured at scan time across all languages
+    # (Python AST + tree-sitter TS/JS/Java/C#/Dart) so Knowledge Graph
+    # nodes resolve to Code Graph nodes and O(1) AST byte spans.
+    start_byte: Optional[int] = None
+    end_byte: Optional[int] = None
+    ast_kind: Optional[str] = None
+    ast_path: Optional[str] = None
+    # Deduplicated string / UI text literals extracted inside this symbol's
+    # AST body during scan so ``recall._text_hits`` does not re-read files.
+    literals: Optional[List[str]] = None
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -178,6 +188,43 @@ class Graph:
     _reexports: Dict[str, Dict[str, str]] = field(
         default_factory=dict, repr=False, compare=False,
     )
+    # Monotonic version bumped whenever nodes or edges mutate so lazy
+    # indexes (adjacency, inverted search index, diffusion prior,
+    # knowledge graph) stay consistent without re-scanning every query.
+    _mutation_version: int = field(default=0, repr=False, compare=False)
+    _adj_cache: Optional[tuple] = field(default=None, repr=False, compare=False)
+    _prior_adj_cache: Optional[tuple] = field(default=None, repr=False, compare=False)
+    _search_index_cache: Optional[tuple] = field(default=None, repr=False, compare=False)
+    _knowledge_cache: Optional[tuple] = field(default=None, repr=False, compare=False)
+
+    def _bump_version(self) -> None:
+        self._mutation_version += 1
+
+    def adjacency(self) -> tuple:
+        """Cached ``(out_calls, in_calls, in_http, out_http)`` maps.
+
+        Rebuilt only when the graph mutates (or edge count changes via
+        direct list mutation), avoiding repeated ``O(|E|)`` scans in
+        ``recall.change_map`` and callers.
+        """
+        sig = (self._mutation_version, len(self.edges))
+        cached = self._adj_cache
+        if cached is not None and cached[0] == sig:
+            return cached[1]
+        out_calls: Dict[str, List[str]] = {}
+        in_calls: Dict[str, List[str]] = {}
+        in_http: Dict[str, List[str]] = {}
+        out_http: Dict[str, List[str]] = {}
+        for edge in self.edges:
+            if edge.kind == "call":
+                out_calls.setdefault(edge.source, []).append(edge.target)
+                in_calls.setdefault(edge.target, []).append(edge.source)
+            elif edge.kind == "calls_http":
+                in_http.setdefault(edge.target, []).append(edge.source)
+                out_http.setdefault(edge.source, []).append(edge.target)
+        maps = (out_calls, in_calls, in_http, out_http)
+        self._adj_cache = (sig, maps)
+        return maps
 
     def add_node(self, node: Node) -> None:
         """Add or upgrade a node.
@@ -190,6 +237,7 @@ class Graph:
         existing = self.nodes.get(node.id)
         if existing is None:
             self.nodes[node.id] = node
+            self._bump_version()
             return
         is_upgrade = (
             (existing.file is None and node.file is not None)
@@ -197,6 +245,7 @@ class Graph:
         )
         if is_upgrade:
             self.nodes[node.id] = node
+            self._bump_version()
 
     def add_edge(self, edge: Edge) -> None:
         """Add or merge an edge.
@@ -209,6 +258,7 @@ class Graph:
         if existing is None:
             self._edges_by_key[key] = edge
             self.edges.append(edge)
+            self._bump_version()
             return
         existing.call_lines = list(
             dict.fromkeys(existing.call_lines + edge.call_lines)

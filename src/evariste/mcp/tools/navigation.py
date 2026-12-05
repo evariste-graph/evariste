@@ -393,7 +393,7 @@ def _single_excerpt(node_id: str, args: Dict[str, Any], ctx: Context) -> Dict[st
         # ``static.GRAPH`` (bound at def time), which on the multi-
         # tenant gateway is *empty* — every per-tenant snapshot lives
         # in the ``_active_graph`` contextvar instead.
-        payload = _get_source(node_id, graph=g)
+        payload = _get_source(node_id, graph=g, include_inspector=False)
     except KeyError:
         raise ValueError(
             f"source unavailable for {node_id!r}: node lacks file/line info "

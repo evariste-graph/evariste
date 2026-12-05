@@ -20,6 +20,7 @@ from evariste.schemas.graph_view import (
     ArchitectureView,
     AuditReport,
     FlagRead,
+    KnowledgeGraphView,
     NodeDetail,
     ProjectGraph,
 )
@@ -133,6 +134,52 @@ def project_architecture(
             _ARCH_CACHE.clear()
         _ARCH_CACHE[key] = view
     return ArchitectureView(version=version, **view)
+
+
+_KG_CACHE: Dict[Tuple[str, str, str], dict] = {}
+
+
+@router.get("/projects/{project_id}/knowledge", response_model=KnowledgeGraphView)
+def project_knowledge(
+    project_id: str,
+    auth: Tuple[Tenant, Optional[str]] = Depends(_user_dep),
+    store: Store = Depends(_get_store),
+) -> KnowledgeGraphView:
+    """Conceptual Knowledge Graph layered over AST-addressed Code Graph nodes."""
+    from evariste.graph.knowledge import build_knowledge_graph
+    from evariste.services.project_graph import project_snapshot_version
+
+    tenant, _ = auth
+    fast_ver = project_snapshot_version(store, tenant.id, project_id)
+    if fast_ver is not None:
+        cached = _KG_CACHE.get((tenant.id, project_id, fast_ver))
+        if cached is not None:
+            return KnowledgeGraphView(version=fast_ver, **cached)
+    graph, tags, version, anns = graph_with_memory(store, tenant.id, project_id)
+    if graph is None:
+        return KnowledgeGraphView(version=version)
+    key = (tenant.id, project_id, version or f"{len(graph.nodes)}:{len(graph.edges)}")
+    view = _KG_CACHE.get(key)
+    if view is None:
+        ep_rows: List[Tuple[str, List[str], Optional[str]]] = []
+        try:
+            stream = project_stream(project_id)
+            for ep in store.episodes.list_closed(tenant.id, stream=stream, limit=30):
+                if ep.changed_nodes:
+                    ep_rows.append((ep.query, list(ep.changed_nodes), ep.motif))
+        except Exception:
+            pass
+        kg = build_knowledge_graph(
+            graph,
+            annotations=anns,
+            episodes=ep_rows or None,
+            repo_tags=tags or None,
+        )
+        view = kg.to_view_dict(graph)
+        if len(_KG_CACHE) > 64:
+            _KG_CACHE.clear()
+        _KG_CACHE[key] = view
+    return KnowledgeGraphView(version=version, **view)
 
 
 @router.get("/projects/{project_id}/node", response_model=NodeDetail)

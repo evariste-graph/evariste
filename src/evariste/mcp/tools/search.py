@@ -211,26 +211,86 @@ _SEEK_KIND_PRIORITY = {
 }
 
 
+_FIELD_INDEX = {fname: idx for idx, fname in enumerate(_SEEK_FIELD_WEIGHT)}
+
+
+def _ann_fingerprint(ann_map: Dict[str, List["Annotation"]]) -> tuple:
+    """Cheap fingerprint of the active annotation map for index invalidation."""
+    if not ann_map:
+        return (0, 0, "")
+    total = 0
+    last_key = ""
+    last_label = ""
+    for k, rows in ann_map.items():
+        if rows:
+            total += len(rows)
+            last_key = k
+            last_label = rows[-1].label
+    return (len(ann_map), total, last_key, last_label)
+
+
+def _get_search_index(graph: Any, ann_map: Dict[str, List["Annotation"]]) -> Dict[str, Any]:
+    """Build or reuse a per-Graph inverted index for ``tool_search_symbols``.
+
+    Index layout:
+      * ``postings``: ``token -> [(node_id, field_idx, field_weight)]``
+      * ``prefix3``: ``token[:3] -> [distinct_tokens_starting_with_prefix]``
+      * ``total_all``: count of non-empty indexed nodes
+      * ``total_by_kind``: ``kind -> count``
+
+    Invalidated automatically whenever ``graph._mutation_version``,
+    ``len(graph.nodes)``, or the annotation fingerprint changes.
+    """
+    sig = (
+        getattr(graph, "_mutation_version", 0),
+        len(graph.nodes),
+        _ann_fingerprint(ann_map),
+    )
+    cached = getattr(graph, "_search_index_cache", None)
+    if cached is not None and cached[0] == sig:
+        return cached[1]
+
+    postings: Dict[str, List[Tuple[str, int, int]]] = {}
+    prefix3_sets: Dict[str, set] = {}
+    total_all = 0
+    total_by_kind: Dict[str, int] = {}
+
+    for n in graph.nodes.values():
+        fields = _static_node_fields(n, ann_map.get(n.id))
+        if not fields:
+            continue
+        total_all += 1
+        total_by_kind[n.kind] = total_by_kind.get(n.kind, 0) + 1
+        nid = n.id
+        for fname, (fset, _fpref, _ftuple) in fields.items():
+            w = _SEEK_FIELD_WEIGHT.get(fname, 0)
+            if not w:
+                continue
+            fidx = _FIELD_INDEX[fname]
+            for tok in fset:
+                postings.setdefault(tok, []).append((nid, fidx, w))
+                if len(tok) >= 3:
+                    prefix3_sets.setdefault(tok[:3], set()).add(tok)
+
+    index = {
+        "postings": postings,
+        "prefix3": {p: tuple(sorted(toks)) for p, toks in prefix3_sets.items()},
+        "total_all": total_all,
+        "total_by_kind": total_by_kind,
+    }
+    try:
+        graph._search_index_cache = (sig, index)
+    except AttributeError:
+        pass
+    return index
+
+
 def tool_search_symbols(args: Dict[str, Any], ctx: Context) -> Dict[str, Any]:
     """Fuzzy multi-token search over every searchable field on a node,
     including petit-poucet annotations.
 
-    Behaviour:
-
-    * Single-word queries (``"validate"``, ``"Helper"``) keep the
-      old substring feel — ``"validate"`` still finds ``toy.mod.validate``
-      because the prefix rule in :func:`_seek_score_field` matches
-      ``validate`` ≤ any token that *equals* it.
-    * Multi-word intent queries (``"http window length configurable"``)
-      now produce useful results: every node where ≥ 1 of those words
-      appears in a searchable field shows up, ranked by how many of
-      the query's words landed where (more specific weights for
-      label/route/annotations than for prose).
-
-    Returned shape extends the old payload with ``score`` per result
-    and a ``tokens`` field on the response, so an agent that wants to
-    debug "why didn't my query match" can inspect what was actually
-    searched for.
+    Uses a cached inverted index on ``Graph`` so queries touch only matching
+    postings (``O(|postings(Q)|)``) instead of scanning all ``|V|`` nodes.
     """
     raw_query = (args.get("query") or args.get("request") or args.get("q") or "").strip()
     if not raw_query:
@@ -239,10 +299,6 @@ def tool_search_symbols(args: Dict[str, Any], ctx: Context) -> Dict[str, Any]:
     limit = clip(args.get("limit"), default=20)
 
     query_tokens = _seek_tokenize(raw_query)
-    # Degenerate path: query was just punctuation / a single stopword.
-    # Fall back to the literal lowercased query as a single token so
-    # the user still gets *something* — better than a cryptic empty
-    # result for a typo. The token still flows through the same scorer.
     if not query_tokens:
         query_tokens = [raw_query.lower()]
 
@@ -252,46 +308,74 @@ def tool_search_symbols(args: Dict[str, Any], ctx: Context) -> Dict[str, Any]:
     except Exception:
         ann_map = {}
 
-    # Single-pass match collection: avoids 900k+ repeated set(field_tokens)
-    # allocations across the IDF and scoring loops.
+    graph = current_graph()
+    idx = _get_search_index(graph, ann_map)
+    postings: Dict[str, List[Tuple[str, int, int]]] = idx["postings"]
+    prefix3: Dict[str, Tuple[str, ...]] = idx["prefix3"]
+    total_candidates = (
+        idx["total_by_kind"].get(kind_filter, 0)
+        if kind_filter else idx["total_all"]
+    )
+
     use_idf = bool(args.get("idf"))
     df_counts: Dict[str, int] = {t: 0 for t in query_tokens}
-    total_candidates = 0
-    matched_nodes: List[Tuple["Node", List[Tuple[int, str]]]] = []
+    node_hits: Dict[str, List[Tuple[int, str]]] = {}
 
-    for n in current_graph().nodes.values():
-        if kind_filter and n.kind != kind_filter:
+    # Deduplicate work per unique query token while preserving multiplicity
+    # if a user repeats a token in the query.
+    unique_toks = list(dict.fromkeys(query_tokens))
+    tok_counts: Dict[str, int] = {}
+    for t in query_tokens:
+        tok_counts[t] = tok_counts.get(t, 0) + 1
+
+    nodes_map = graph.nodes
+    for tok in unique_toks:
+        matched_vocab: List[str] = []
+        if len(tok) >= 3:
+            for vt in prefix3.get(tok[:3], ()):
+                if vt.startswith(tok):
+                    matched_vocab.append(vt)
+            # In case tok itself is <3 chars? No, len >= 3, covered above.
+        elif tok in postings:
+            matched_vocab.append(tok)
+
+        if not matched_vocab:
             continue
-        fields = _static_node_fields(n, ann_map.get(n.id))
-        if not fields:
-            continue
-        total_candidates += 1
-        hits_for_node: List[Tuple[int, str]] = []
-        seen_toks: set = set()
-        for fname, (fset, fpref, ftuple) in fields.items():
-            w = _SEEK_FIELD_WEIGHT.get(fname, 0)
-            if not w:
-                continue
-            for tok in query_tokens:
-                if _token_in_field(tok, fset, fpref, ftuple):
-                    hits_for_node.append((w, tok))
-                    if use_idf and tok not in seen_toks:
-                        seen_toks.add(tok)
-                        df_counts[tok] += 1
-        if hits_for_node:
-            matched_nodes.append((n, hits_for_node))
+
+        seen_nf: set = set()
+        seen_nodes: set = set()
+        mult = tok_counts[tok]
+        for vt in matched_vocab:
+            for nid, fidx, w in postings.get(vt, ()):
+                node = nodes_map.get(nid)
+                if node is None:
+                    continue
+                if kind_filter and node.kind != kind_filter:
+                    continue
+                nf_key = (nid, fidx)
+                if nf_key in seen_nf:
+                    continue
+                seen_nf.add(nf_key)
+                hits_list = node_hits.setdefault(nid, [])
+                for _ in range(mult):
+                    hits_list.append((w, tok))
+                if use_idf and nid not in seen_nodes:
+                    seen_nodes.add(nid)
+        if use_idf:
+            df_counts[tok] = len(seen_nodes)
 
     weight: Dict[str, float] = {
         tok: (math.log((total_candidates + 1) / (df_counts[tok] + 1)) if use_idf and total_candidates else 1.0)
-        for tok in query_tokens
+        for tok in unique_toks
     }
 
     scored: List[Tuple[int, int, str, "Node"]] = []
-    for n, hits_for_node in matched_nodes:
+    for nid, hits_for_node in node_hits.items():
+        node = nodes_map[nid]
         score = sum(w * weight[tok] for w, tok in hits_for_node)
         rounded = int(round(score))
         if rounded > 0:
-            scored.append((-rounded, _SEEK_KIND_PRIORITY.get(n.kind, 99), n.id, n))
+            scored.append((-rounded, _SEEK_KIND_PRIORITY.get(node.kind, 99), nid, node))
 
     scored.sort()
     hits: List[Dict[str, Any]] = []

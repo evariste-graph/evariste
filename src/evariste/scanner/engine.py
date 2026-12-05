@@ -166,10 +166,13 @@ class _Visitor(ast.NodeVisitor):
     runtime cost.
     """
 
-    def __init__(self, module_qname: str, file_path: str, graph: Graph):
+    def __init__(self, module_qname: str, file_path: str, graph: Graph,
+                 source_bytes: Optional[bytes] = None):
+        from evariste.scanner.ast_utils import build_line_byte_offsets
         self.module = module_qname
         self.file = file_path
         self.graph = graph
+        self._line_offsets = build_line_byte_offsets(source_bytes) if source_bytes is not None else None
         # Stack of enclosing scope ids (module.ClassName.method ...).
         self._scope: List[str] = [module_qname]
         # Local import map: "short name" -> "fully.qualified.name".
@@ -373,6 +376,13 @@ class _Visitor(ast.NodeVisitor):
         pydantic_fields: Optional[List[dict]] = None
         if _inherits_basemodel(node):
             pydantic_fields = _extract_model_fields(node)
+        from evariste.scanner.ast_utils import (
+            build_ast_path,
+            extract_python_literals,
+            python_byte_span,
+        )
+        start_b, end_b = python_byte_span(node, self._line_offsets)
+        ast_kind = type(node).__name__
         self.graph.add_node(Node(
             id=qname, label=node.name, kind="class",
             file=self.file, line=node.lineno,
@@ -382,6 +392,11 @@ class _Visitor(ast.NodeVisitor):
             signature=_class_bases(node),
             docstring=_short_doc(node),
             decorators=_decorator_names(node),
+            start_byte=start_b,
+            end_byte=end_b,
+            ast_kind=ast_kind,
+            ast_path=build_ast_path(self._scope, ast_kind, node.name),
+            literals=extract_python_literals(node),
         ))
         self.graph.add_edge(Edge(source=self._current, target=qname, kind="contains"))
         self._scope.append(qname)
@@ -419,7 +434,14 @@ class _Visitor(ast.NodeVisitor):
         # ignores nested defs (which get visited independently and
         # record their own log calls), while a shared walk would
         # mis-attribute a nested helper's logs to its enclosing fn.
+        from evariste.scanner.ast_utils import (
+            build_ast_path,
+            extract_python_literals,
+            python_byte_span,
+        )
         log_calls, except_blocks = _scan_log_sites(node)
+        start_b, end_b = python_byte_span(node, self._line_offsets)
+        ast_kind = type(node).__name__
         self.graph.add_node(Node(id=qname, label=name, kind=kind,
                                  file=self.file, line=node.lineno,
                                  end_line=getattr(node, "end_lineno", None),
@@ -429,7 +451,12 @@ class _Visitor(ast.NodeVisitor):
                                  decorators=_decorator_names(node),
                                  params=_extract_params(node),
                                  log_calls=log_calls,
-                                 except_blocks=except_blocks))
+                                 except_blocks=except_blocks,
+                                 start_byte=start_b,
+                                 end_byte=end_b,
+                                 ast_kind=ast_kind,
+                                 ast_path=build_ast_path(self._scope, ast_kind, name),
+                                 literals=extract_python_literals(node)))
         self.graph.add_edge(Edge(source=self._current, target=qname, kind="contains"))
         self._note_dependencies(node, qname)
         # Side-effect edges: every read/write of a module global inside
@@ -1677,7 +1704,7 @@ def _scan_one_file(file: Path, base: Path, graph: Graph, module: Optional[str] =
         except (SyntaxError, UnicodeDecodeError, OSError):
             return
         qname = module if module else _module_qname(file, base)
-        _Visitor(qname, str(file), graph).visit(tree)
+        _Visitor(qname, str(file), graph, source_bytes=source.encode("utf-8")).visit(tree)
     elif lang == "ts":
         from evariste.scanner.languages import typescript as static_ts
         try:
@@ -1909,7 +1936,7 @@ def scan(
                 module if (module and root.is_file())
                 else _module_qname(file, base)
             )
-            _Visitor(qname, str(file), graph).visit(tree)
+            _Visitor(qname, str(file), graph, source_bytes=source.encode("utf-8")).visit(tree)
 
         elif lang == "ts":
             # Lazy import so a Python-only env without tree-sitter

@@ -212,6 +212,107 @@ def _collapse_runs(
     return out
 
 
+_TS_SKELETON_HEADER_TYPES = frozenset({
+    "function_declaration", "method_definition", "method_declaration",
+    "constructor_declaration", "class_declaration", "interface_declaration",
+    "type_alias_declaration", "enum_declaration", "struct_declaration",
+    "record_declaration", "export_statement", "import_statement",
+    "import_declaration", "using_directive", "namespace_declaration",
+    "field_declaration", "property_declaration", "decorator",
+    "annotation", "attribute_list",
+})
+
+_TS_SKELETON_VAR_TYPES = frozenset({"lexical_declaration", "variable_declaration"})
+
+_TS_SKELETON_CONTROL_TYPES = frozenset({
+    "if_statement", "else_clause", "switch_statement", "for_statement",
+    "for_in_statement", "for_each_statement", "while_statement",
+    "try_statement", "catch_clause", "finally_clause", "return_statement",
+    "throw_statement", "await_expression", "call_expression",
+    "invocation_expression", "method_invocation",
+})
+
+_TS_PARSER_CACHE: dict = {}
+
+
+def _get_ts_parser(ext: str):
+    if ext in _TS_PARSER_CACHE:
+        return _TS_PARSER_CACHE[ext]
+    parser = None
+    try:
+        from tree_sitter import Language, Parser
+        lang = None
+        if ext in (".ts",):
+            import tree_sitter_typescript as tst
+            lang = Language(tst.language_typescript())
+        elif ext in (".tsx",):
+            import tree_sitter_typescript as tst
+            lang = Language(tst.language_tsx())
+        elif ext in (".js", ".jsx", ".mjs", ".cjs"):
+            import tree_sitter_javascript as tsj
+            lang = Language(tsj.language())
+        elif ext == ".java":
+            import tree_sitter_java as tsja
+            lang = Language(tsja.language())
+        elif ext == ".cs":
+            import tree_sitter_c_sharp as tscs
+            lang = Language(tscs.language())
+        elif ext == ".dart":
+            import tree_sitter_dart as tsd
+            lang = Language(tsd.language())
+        if lang is not None:
+            parser = Parser(lang)
+    except Exception:
+        parser = None
+    _TS_PARSER_CACHE[ext] = parser
+    return parser
+
+
+def _treesitter_keep_indices(lines: List[str], ext: str) -> Optional[Set[int]]:
+    """True AST-driven structural skeleton for TS/JS/Java/C#/Dart via tree-sitter."""
+    parser = _get_ts_parser(ext)
+    if parser is None:
+        return None
+    raw = "\n".join(lines).encode("utf-8", errors="replace")
+    try:
+        tree = parser.parse(raw)
+    except Exception:
+        return None
+    n = len(lines)
+    keep: Set[int] = set()
+    if n > 0:
+        keep.add(0)
+        keep.add(n - 1)
+
+    def walk(node, depth: int) -> None:
+        ntype = node.type
+        r0 = node.start_point[0]
+        r1 = node.end_point[0]
+        if ntype in _TS_SKELETON_HEADER_TYPES:
+            if 0 <= r0 < n:
+                keep.add(r0)
+            # Keep multi-line signatures up to opening brace/arrow (max 4 lines)
+            for ln_i in range(r0, min(n, r0 + 5, r1 + 1)):
+                keep.add(ln_i)
+                if "{" in lines[ln_i] or "=>" in lines[ln_i]:
+                    break
+        elif ntype in _TS_SKELETON_VAR_TYPES and depth <= 1:
+            if 0 <= r0 < n:
+                keep.add(r0)
+        elif ntype in _TS_SKELETON_CONTROL_TYPES and depth <= 6:
+            if 0 <= r0 < n:
+                keep.add(r0)
+            if ntype in ("return_statement", "throw_statement") and (r1 - r0) <= 2:
+                for ln_i in range(r0, min(n, r1 + 1)):
+                    keep.add(ln_i)
+        if depth <= 7:
+            for child in node.named_children:
+                walk(child, depth + 1)
+
+    walk(tree.root_node, 0)
+    return keep if len(keep) >= 2 else None
+
+
 def compress_skeleton(
     code: str,
     *,
@@ -242,7 +343,9 @@ def compress_skeleton(
         keep = _python_keep_indices(lines)
         comment_prefix = "#"
     elif ext in _BRACE_EXTS:
-        keep = _brace_keep_indices(lines)
+        keep = _treesitter_keep_indices(lines, ext)
+        if keep is None:
+            keep = _brace_keep_indices(lines)
         comment_prefix = "//"
     else:
         # Generic fallback: try Python AST first, else brace heuristic

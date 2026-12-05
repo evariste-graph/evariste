@@ -1050,12 +1050,18 @@ class _TsVisitor:
                       signature: Optional[str] = None,
                       decorators: Optional[List[str]] = None,
                       route: Optional[str] = None) -> None:
+        from evariste.scanner.ast_utils import build_ast_path, extract_ts_literals
         self.graph.add_node(Node(
             id=qname, label=name, kind=kind,
             file=self.file, line=self._line(node),
             end_line=self._end_line(node), parent=self._current,
             signature=signature, decorators=decorators or [],
             route=route,
+            start_byte=node.start_byte,
+            end_byte=node.end_byte,
+            ast_kind=node.type,
+            ast_path=build_ast_path(self._scope, node.type, name),
+            literals=extract_ts_literals(node, self.source),
         ))
         self.graph.add_edge(Edge(
             source=self._current, target=qname, kind="contains",
@@ -1064,11 +1070,17 @@ class _TsVisitor:
     def _add_class(self, qname: str, name: str, node: TSNode, *,
                    bases: Optional[str] = None,
                    decorators: Optional[List[str]] = None) -> None:
+        from evariste.scanner.ast_utils import build_ast_path, extract_ts_literals
         self.graph.add_node(Node(
             id=qname, label=name, kind="class",
             file=self.file, line=self._line(node),
             end_line=self._end_line(node), parent=self._current,
             signature=bases, decorators=decorators or [],
+            start_byte=node.start_byte,
+            end_byte=node.end_byte,
+            ast_kind=node.type,
+            ast_path=build_ast_path(self._scope, node.type, name),
+            literals=extract_ts_literals(node, self.source),
         ))
         self.graph.add_edge(Edge(
             source=self._current, target=qname, kind="contains",

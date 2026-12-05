@@ -202,6 +202,11 @@ def _qname_resolver(graph: Optional[Graph]) -> Callable[[str], str]:
 
 
 def _static_prior_adj(graph: Graph) -> Dict[str, Dict[str, float]]:
+    sig = (getattr(graph, "_mutation_version", 0), len(graph.nodes), len(graph.edges))
+    cached = getattr(graph, "_prior_adj_cache", None)
+    if cached is not None and cached[0] == sig:
+        return cached[1]
+
     in_deg: Dict[str, int] = {}
     raw_adj: Dict[str, Dict[str, float]] = {}
     for edge in graph.edges:
@@ -229,6 +234,10 @@ def _static_prior_adj(graph: Graph) -> Dict[str, Dict[str, float]]:
         total = sum(weighted.values())
         if total > 0:
             prior[src] = {tgt: val / total for tgt, val in weighted.items()}
+    try:
+        graph._prior_adj_cache = (sig, prior)
+    except AttributeError:
+        pass
     return prior
 
 
@@ -244,6 +253,8 @@ def diffuse(
 ) -> Dict[str, float]:
     """Propagate ``seeds`` across the Bayesian static-to-runtime operator.
 
+    Uses a cached static prior and computes blended transition rows lazily
+    only for nodes visited on the local diffusion frontier (``mass >= 1e-6``).
     Returns stationary diffusion mass per node id (summing to ~1.0).
     """
     valid_seeds = {nid: float(w) for nid, w in seeds.items() if nid in graph.nodes and w > 0}
@@ -275,19 +286,31 @@ def diffuse(
             back_scale = 1.5 if (wants_error and errs > 0) else 0.65
             rt_adj.setdefault(tgt, {})[src] = rt_adj.get(tgt, {}).get(src, 0.0) + weight * back_scale
 
-    transition: Dict[str, Dict[str, float]] = {}
-    all_sources = set(prior) | set(rt_adj)
-    for src in all_sources:
-        p_row = prior.get(src, {})
-        r_row = rt_adj.get(src, {})
+    # Local-horizon lazy transition cache: only blend rows for nodes actually
+    # reached from the seeds within ``steps`` hops.
+    transition_cache: Dict[str, Optional[Dict[str, float]]] = {}
+
+    def _row_for(src: str) -> Optional[Dict[str, float]]:
+        if src in transition_cache:
+            return transition_cache[src]
+        p_row = prior.get(src)
+        r_row = rt_adj.get(src)
+        if not p_row and not r_row:
+            transition_cache[src] = None
+            return None
+        if not r_row:
+            transition_cache[src] = p_row
+            return p_row
+        p_row = p_row or {}
         r_sum = sum(r_row.values())
         denom = prior_kappa + r_sum
         merged: Dict[str, float] = {}
         for tgt in set(p_row) | set(r_row):
             merged[tgt] = (prior_kappa * p_row.get(tgt, 0.0) + r_row.get(tgt, 0.0)) / denom
         norm = sum(merged.values())
-        if norm > 0:
-            transition[src] = {t: v / norm for t, v in merged.items()}
+        row = {t: v / norm for t, v in merged.items()} if norm > 0 else None
+        transition_cache[src] = row
+        return row
 
     vec = dict(p0)
     for _ in range(max(1, steps)):
@@ -295,7 +318,7 @@ def diffuse(
         for src, mass in vec.items():
             if mass < 1e-6:
                 continue
-            row = transition.get(src)
+            row = _row_for(src)
             if not row:
                 nxt[src] = nxt.get(src, 0.0) + (1.0 - alpha) * mass
                 continue

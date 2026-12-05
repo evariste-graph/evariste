@@ -200,6 +200,11 @@ def recall(
     if not q:
         return {"query": "", "tokens": [], "count": 0, "hits": [], "verified": 0}
 
+    from evariste.graph.knowledge import (
+        get_cached_knowledge_graph,
+        local_knowledge_store,
+    )
+
     repo = Path(root) if root is not None else Path.cwd()
     g = graph if graph is not None else scan_cached([repo])
     g_root = _graph_root(g)
@@ -207,6 +212,12 @@ def recall(
     search_text, platforms = _split_platforms(q) if len(repo_names) > 1 else (q, set())
     search_text = _singular(search_text)
     extra = list(stamps) if stamps is not None else load_local_stamps(repo)
+    local_ks = local_knowledge_store(repo) if (store is None and stamps is None) else None
+    if local_ks is not None and local_ks.db_path.is_file():
+        try:
+            extra.extend(local_ks.list_annotations())
+        except Exception:
+            pass
     # Keep detector / MCP bookmarks (http_gate, …) and overlay stamps.
     # Replacing the index would wipe the map the GPS is supposed to use.
     from evariste.scanner.engine import current_annotations
@@ -290,6 +301,39 @@ def recall(
                 by_id[nid] = item
             if item is not None:
                 item["score"] = int(item.get("score") or 0) + boost
+
+        # Prompt -> Knowledge Graph (ConceptNode) -> Code/AST Node projection
+        kg = get_cached_knowledge_graph(
+            g,
+            annotations=combined,
+            root=g_root or repo,
+        )
+        kg_res = kg.query(q, limit=6)
+        kg_concepts = kg_res.get("concepts") or []
+        kg_seeds = kg_res.get("code_seeds") or {}
+        if kg_seeds:
+            max_kg = max(kg_seeds.values()) or 1.0
+            for nid, raw_w in sorted(kg_seeds.items(), key=lambda kv: -kv[1])[:24]:
+                if nid not in g.nodes:
+                    continue
+                node = g.nodes[nid]
+                if not wants_tests and node.file and is_test_file(node.file):
+                    continue
+                kg_boost = max(1, min(14, int(round((raw_w / max_kg) * 14.0))))
+                item = by_id.get(nid)
+                if item is None:
+                    item = {"id": nid, "kind": node.kind, "label": node.label, "file": node.file,
+                            "line": node.line, "score": 0, "verified": nid in verified_ids}
+                    if node.route:
+                        item["route"] = node.route
+                    if node.ast_kind:
+                        item["ast_kind"] = node.ast_kind
+                    if node.ast_path:
+                        item["ast_path"] = node.ast_path
+                    hits.append(item)
+                    by_id[nid] = item
+                item["score"] = int(item.get("score") or 0) + kg_boost
+
         hits.sort(key=lambda r: (-int(r.get("score") or 0), str(r.get("id") or "")))
         ranked = hits
         hits = hits[:limit]
@@ -352,6 +396,7 @@ def recall(
         "tokens": tokens,
         "count": len(hits),
         "hits": hits,
+        "concepts": kg_concepts,
         "map": change["steps"],
         "root": change["root"],
         "implications": change["implications"],
@@ -427,6 +472,35 @@ def _text_hits(graph: Graph, query: str, notes: Dict[str, str], *,
         row["score"] = min(TEXT_SCORE_CAP, row["score"] + TEXT_SCORE[kind])
 
     for path, nodes in by_file.items():
+        # Fast path (A3): if scan-time string/UI literals were indexed on
+        # this file's nodes, match against them directly without reading
+        # raw source files from disk.
+        has_indexed_literals = any(n.literals is not None for n in nodes)
+        if has_indexed_literals:
+            for node in nodes:
+                lits = node.literals or []
+                if not lits:
+                    continue
+                for lit in lits:
+                    low = lit.lower()
+                    for p in pats["quoted"]:
+                        if p in low:
+                            credit(node.id, "quoted", p)
+                    for p in pats["code"]:
+                        if p in lit:
+                            credit(node.id, "code", p)
+                    for p in pats["words"]:
+                        if p in low:
+                            credit(node.id, "words", p)
+            # If code identifiers weren't in literals, also check signatures/labels
+            if pats["code"]:
+                for node in nodes:
+                    hay = f"{node.label} {node.signature or ''}"
+                    for p in pats["code"]:
+                        if p in hay:
+                            credit(node.id, "code", p)
+            continue
+
         text = _file_text(graph, path)
         if not text:
             continue
@@ -623,17 +697,7 @@ def change_map(graph: Graph, hits: List[Dict[str, Any]], notes: Dict[str, str], 
     """
     from evariste.graph.annotations import is_test_file
 
-    out_calls: Dict[str, List[str]] = {}
-    in_calls: Dict[str, List[str]] = {}
-    in_http: Dict[str, List[str]] = {}
-    out_http: Dict[str, List[str]] = {}
-    for edge in graph.edges:
-        if edge.kind == "call":
-            out_calls.setdefault(edge.source, []).append(edge.target)
-            in_calls.setdefault(edge.target, []).append(edge.source)
-        elif edge.kind == "calls_http":
-            in_http.setdefault(edge.target, []).append(edge.source)
-            out_http.setdefault(edge.source, []).append(edge.target)
+    out_calls, in_calls, in_http, out_http = graph.adjacency()
 
     root = _graph_root(graph)
     steps: List[Dict[str, Any]] = []
@@ -1009,6 +1073,10 @@ def format_recall_card(payload: Dict[str, Any], *, max_hits: int = 5,
         conf_str = f", p={plan['confidence']:.2f}" if "confidence" in plan else ""
         rev_str = f", rev={plan['rev']}" if plan.get("rev") else ""
         lines.append(f"cost: {plan['tier']} (score {plan.get('score', 0)}{conf_str}{rev_str}, local, no tokens)")
+    concepts = payload.get("concepts") or []
+    if concepts:
+        c_tags = ", ".join(f"{c['name']} [{c['kind']}]" for c in concepts[:4])
+        lines.append(f"concepts: {c_tags}")
     used = sum(len(x) + 1 for x in lines)
     compact = False
     for step in steps:

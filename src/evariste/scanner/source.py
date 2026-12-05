@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import ast
 import functools
+import hashlib
 import re
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
@@ -63,14 +64,17 @@ def capture_sources(graph: Graph, *, max_file: int = 200_000, max_total: int = 8
         total += len(text)
 
 
-def _load_text(node: Node, graph: Graph) -> Tuple[Optional[ast.AST], List[str]]:
-    """File bytes from disk, or from the snapshot copy.
+@functools.lru_cache(maxsize=256)
+def _parse_python_cached(text_hash: str, text: str) -> Optional[ast.Module]:
+    """Parse Python source once per unique content hash."""
+    try:
+        return ast.parse(text)
+    except SyntaxError:
+        return None
 
-    A missing path with no stored copy raises ``FileNotFoundError``
-    so the MCP layer can explain bridge mode. A non-Python file
-    (or a syntax error) still returns its lines; the tree is
-    ``None`` and the caller skips signature extraction.
-    """
+
+def _load_raw_text(node: Node, graph: Graph) -> str:
+    """Load file text from disk or snapshot copy without parsing AST."""
     text: Optional[str] = None
     if node.file and Path(node.file).is_file():
         text = Path(node.file).read_text(encoding="utf-8", errors="replace")
@@ -90,11 +94,24 @@ def _load_text(node: Node, graph: Graph) -> Tuple[Optional[ast.AST], List[str]]:
                 text = best[1]
     if text is None:
         raise FileNotFoundError(node.file or node.id)
-    try:
-        tree: Optional[ast.AST] = ast.parse(text)
-    except SyntaxError:
-        tree = None
-    return tree, text.splitlines()
+    return text
+
+
+def _load_text(node: Node, graph: Graph, *, parse_ast: bool = True) -> Tuple[Optional[ast.AST], List[str]]:
+    """File bytes from disk, or from the snapshot copy.
+
+    A missing path with no stored copy raises ``FileNotFoundError``
+    so the MCP layer can explain bridge mode. A non-Python file
+    (or a syntax error) still returns its lines; the tree is
+    ``None`` and the caller skips signature extraction.
+    """
+    text = _load_raw_text(node, graph)
+    lines = text.splitlines()
+    if not parse_ast or (node.file and not node.file.endswith(".py")):
+        return None, lines
+    digest = hashlib.sha1(text.encode("utf-8", errors="replace")).hexdigest()
+    tree = _parse_python_cached(digest, text)
+    return tree, lines
 
 
 @functools.lru_cache(maxsize=256)
@@ -134,13 +151,50 @@ def _find_def(tree: ast.Module, qname: str, module_qname: str) -> Optional[ast.A
 # --------------------------------------------------------------------------- #
 
 
-def get_source(node_id: str, *, graph: Graph = GRAPH) -> Dict[str, Any]:
-    """Return source text + signature + issues for a given node id."""
+def get_source(
+    node_id: str,
+    *,
+    graph: Graph = GRAPH,
+    include_inspector: bool = True,
+) -> Dict[str, Any]:
+    """Return source text + signature + (optionally) inspector issues/variables.
+
+    When ``include_inspector=False`` (used by MCP ``excerpt``), skips
+    expensive ``_issues``/``_variables`` AST walks and skips Python AST
+    parsing completely for non-Python files while preserving byte-span
+    metadata and cached DI/Pydantic signatures.
+    """
     node = graph.nodes.get(node_id)
     if node is None or node.file is None or node.line is None:
         raise KeyError(node_id)
 
-    tree, lines = _load_text(node, graph)
+    is_python = bool(node.file and node.file.endswith(".py"))
+    start = node.line
+    end = node.end_line or start
+
+    if not include_inspector and not is_python:
+        raw_text = _load_raw_text(node, graph)
+        if (
+            node.start_byte is not None
+            and node.end_byte is not None
+            and 0 <= node.start_byte < node.end_byte
+        ):
+            raw_bytes = raw_text.encode("utf-8", errors="replace")
+            if node.end_byte <= len(raw_bytes):
+                # Align to full start line so line numbering stays exact.
+                line_start = raw_bytes.rfind(b"\n", 0, node.start_byte) + 1
+                code = raw_bytes[line_start:node.end_byte].decode("utf-8", errors="replace")
+            else:
+                lines = raw_text.splitlines()
+                code = "\n".join(lines[start - 1:end])
+        else:
+            lines = raw_text.splitlines()
+            code = "\n".join(lines[start - 1:end])
+        tree = None
+        lines = []
+    else:
+        tree, lines = _load_text(node, graph, parse_ast=is_python)
+        code = "\n".join(lines[start - 1:end])
 
     # Module qname = node id without the trailing symbols that belong to
     # Class/function scopes. We derive it from the Node chain we built
@@ -149,10 +203,6 @@ def get_source(node_id: str, *, graph: Graph = GRAPH) -> Dict[str, Any]:
     def_node = None
     if isinstance(tree, ast.Module) and module_qname:
         def_node = _find_def(tree, node_id, module_qname)
-
-    start = node.line
-    end = node.end_line or start
-    code = "\n".join(lines[start - 1:end])
 
     payload: Dict[str, Any] = {
         "id": node.id,
@@ -165,33 +215,28 @@ def get_source(node_id: str, *, graph: Graph = GRAPH) -> Dict[str, Any]:
         "docstring": None,
         "issues": [],
     }
+    if node.ast_kind:
+        payload["ast_kind"] = node.ast_kind
+    if node.ast_path:
+        payload["ast_path"] = node.ast_path
+    if node.start_byte is not None and node.end_byte is not None:
+        payload["start_byte"] = node.start_byte
+        payload["end_byte"] = node.end_byte
 
     if isinstance(def_node, (ast.FunctionDef, ast.AsyncFunctionDef)):
         sig = _signature(def_node)
-        # Transitive DI chain resolution. A ``Depends(X)`` param means
-        # FastAPI will call X to produce the value; X may itself have
-        # ``Depends(Y)`` params. Walking this chain lets the UI show
-        # ``db: Depends(get_db) ← Depends(get_engine) ← Depends(cfg)``
-        # so the user sees exactly what's being wired in.
         _resolve_di_chain(sig, graph)
-        # Pydantic surface: if a param is annotated with a class we've
-        # seen as a ``BaseModel`` subclass during the scan, expose its
-        # fields in the param payload. Users asked for "the x, y, z of
-        # ``log_event(x, y, z)`` somewhere visible" — this is the
-        # static-truth version of that (the runtime-truth version is
-        # the ``liveArgs`` display the frontend already does).
         _attach_pydantic_fields(sig, graph)
         payload["signature"] = sig
-        payload["docstring"] = ast.get_docstring(def_node)
-        payload["issues"]    = _issues(def_node, lines, start, end)
-        payload["variables"] = _variables(def_node)
+        if include_inspector:
+            payload["docstring"] = ast.get_docstring(def_node)
+            payload["issues"]    = _issues(def_node, lines, start, end)
+            payload["variables"] = _variables(def_node)
     elif isinstance(def_node, ast.ClassDef):
-        # Class nodes carry their own field metadata from the scan; the
-        # server just hands it back verbatim. This makes clicking a
-        # Pydantic model class in the graph show its schema immediately,
-        # without another AST pass.
         if node.fields:
             payload["fields"] = node.fields
+    elif node.kind == "class" and node.fields:
+        payload["fields"] = node.fields
 
     return payload
 

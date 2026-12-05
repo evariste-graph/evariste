@@ -160,6 +160,13 @@ def tool_recall(args: Dict[str, Any], ctx: Context) -> Dict[str, Any]:
             row = ctx.store.diffusion.get_state(ctx.tenant_id, ctx.stream)
             if row is not None:
                 hg = RuntimeHypergraph.from_state(row.to_dict())
+        elif ctx.source_path:
+            from evariste.graph.knowledge import local_knowledge_store
+            local_ks = local_knowledge_store(ctx.source_path)
+            if local_ks is not None:
+                saved_hg = local_ks.load_hypergraph(stream=ctx.stream)
+                if saved_hg:
+                    hg = RuntimeHypergraph.from_state(saved_hg)
         if ctx.events_store is not None and ctx.tenant_id:
             evs = ctx.events_store.events(ctx.tenant_id)
             if evs:
