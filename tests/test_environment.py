@@ -103,7 +103,7 @@ def test_get_environment_and_import_env(project) -> None:
     assert "DATABASE_URL" in view["applied_names"]
     assert "ConnectionStrings__DefaultConnection" in view["applied_names"]
     assert "s3cret" not in str(view["custom"])
-    assert preview_env(store, tid, pid)["DATABASE_URL"].endswith("/app_test")
+    assert preview_env(store, pid)["DATABASE_URL"].endswith("/app_test")
     assert view["preview_restarted"] is False  # Live was not running
 
 
@@ -121,5 +121,5 @@ def test_import_appsettings_json(project) -> None:
     assert r.status_code == 200, r.text
     view = r.json()
     assert "ConnectionStrings__DefaultConnection" in view["applied_names"]
-    env = preview_env(store, tid, pid)
+    env = preview_env(store, pid)
     assert env["ConnectionStrings__DefaultConnection"] == "Server=test;Database=X;"

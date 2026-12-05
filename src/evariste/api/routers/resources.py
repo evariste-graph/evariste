@@ -1,87 +1,36 @@
-"""Repo CRUD + audit-log paging."""
+"""Repository CRUD."""
 
 from __future__ import annotations
 
-from typing import List, Optional, Tuple
+from typing import List
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException
 
-from evariste.auth.tenancy import Tenant
-from evariste.schemas.account import AuditLogRead
-from evariste.schemas.project import RepoCreate, RepoRead
+from evariste.api.deps import _get_store
 from evariste.repositories import Store
-from evariste.api.deps import _get_store, _user_dep
-from evariste.schemas.api import AuditPage
-from evariste.api.utils import _hash_ip
+from evariste.schemas.project import RepoCreate, RepoRead
 
-# Module-level router — see sibling modules for the rationale.
 router = APIRouter(prefix="/user", tags=["user"])
 
 
 @router.get("/repos", response_model=List[RepoRead])
-def list_repos(
-    auth: Tuple[Tenant, Optional[str]] = Depends(_user_dep),
-    store: Store = Depends(_get_store),
-) -> List[RepoRead]:
-    tenant, _ = auth
-    # SQLModel row → RepoRead by attribute: FastAPI does this itself because ``response_model=List[RepoRead]``.
-    return store.repos.list(tenant.id)         # type: ignore[return-value]
+def list_repos(store: Store = Depends(_get_store)) -> List[RepoRead]:
+    return store.repos.list()  # type: ignore[return-value]
 
 
 @router.post("/repos", response_model=RepoRead, status_code=201)
-def create_repo(
-    body: RepoCreate,
-    request: Request,
-    auth: Tuple[Tenant, Optional[str]] = Depends(_user_dep),
-    store: Store = Depends(_get_store),
-) -> RepoRead:
-    """Register a repo under the current tenant."""
-    tenant, user_id = auth
-    repo = store.repos.create(
-        tenant_id=tenant.id, owner_user_id=user_id, name=body.name,
+def create_repo(body: RepoCreate, store: Store = Depends(_get_store)) -> RepoRead:
+    """Register a repo in the local workspace."""
+    return store.repos.create(  # type: ignore[return-value]
+        name=body.name,
         provider=body.provider,
         provider_repo_id=body.provider_repo_id,
         default_branch=body.default_branch,
     )
-    store.audit.record(
-        tenant_id=tenant.id, user_id=user_id, event="repo.create",
-        ip_hash=_hash_ip(request),
-        metadata={"repo_id": repo.id, "name": repo.name,
-                  "provider": repo.provider},
-    )
-    return repo                                 # type: ignore[return-value]
 
 
 @router.delete("/repos/{repo_id}")
-def delete_repo(
-    repo_id: str,
-    request: Request,
-    auth: Tuple[Tenant, Optional[str]] = Depends(_user_dep),
-    store: Store = Depends(_get_store),
-) -> dict:
-    tenant, user_id = auth
-    ok = store.repos.delete(tenant.id, repo_id)
-    if not ok:
+def delete_repo(repo_id: str, store: Store = Depends(_get_store)) -> dict:
+    if not store.repos.delete(repo_id):
         raise HTTPException(status_code=404, detail="repo not found")
-    store.audit.record(
-        tenant_id=tenant.id, user_id=user_id, event="repo.delete",
-        ip_hash=_hash_ip(request),
-        metadata={"repo_id": repo_id},
-    )
     return {"ok": True}
-
-
-# Audit log — "all sort of logs"
-@router.get("/logs", response_model=AuditPage)
-def read_logs(
-    auth: Tuple[Tenant, Optional[str]] = Depends(_user_dep),
-    store: Store = Depends(_get_store),
-    limit: int = 50,
-    before_id: Optional[int] = None,
-) -> AuditPage:
-    """Page the tenant's audit log in reverse chronological order."""
-    tenant, _ = auth
-    rows = store.audit.list(tenant.id, limit=limit, before_id=before_id)
-    entries = [AuditLogRead.from_row(r) for r in rows]
-    next_cursor = entries[-1].id if len(entries) == limit else None
-    return AuditPage(entries=entries, next_cursor=next_cursor)

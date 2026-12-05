@@ -518,18 +518,17 @@ def test_unknown_id_returns_helpful_hint(tmp_path: Path) -> None:
 # --------------------------------------------------------------------------- #
 
 
-def _ctx_with_recording_writer(tenant_id: str = "t", version: str = "v1"):
+def _ctx_with_recording_writer(version: str = "v1"):
     """Build a :class:`Context` whose ``annotation_writer`` just
     records every call into a list.  Used by the edge-annotate tests
     below to assert the right annotation shape reaches the writer
     without wiring an actual store."""
     recorded: list = []
 
-    def _writer(tid, ver, ann):
-        recorded.append((tid, ver, ann))
+    def _writer(ver, ann):
+        recorded.append((ver, ann))
 
     ctx = Context(
-        tenant_id=tenant_id,
         snapshot_version=version,
         annotation_writer=_writer,
     )
@@ -554,7 +553,7 @@ def test_annotate_edge_mode_writes_edge_annotation(tmp_path: Path) -> None:
     ), ctx))
 
     assert len(recorded) == 1
-    _tid, _ver, ann = recorded[0]
+    _ver, ann = recorded[0]
     assert isinstance(ann, EdgeAnnotation)
     assert ann.source_id == "toy.mod.handle"
     assert ann.target_id == "toy.mod.validate"
@@ -582,7 +581,7 @@ def test_annotate_node_mode_still_works(tmp_path: Path) -> None:
     ), ctx))
 
     assert len(recorded) == 1
-    _tid, _ver, ann = recorded[0]
+    _ver, ann = recorded[0]
     assert isinstance(ann, Annotation)
     assert not isinstance(ann, EdgeAnnotation)
     assert ann.node_id == "toy.mod.handle"

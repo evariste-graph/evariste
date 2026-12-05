@@ -154,7 +154,7 @@ def dispatch(req: Dict[str, Any], ctx: Context) -> Optional[Dict[str, Any]]:
                     from evariste.agent.episodes import record_tool_step
                     record_tool_step(
                         resolved, dict(args), payload,
-                        tenant_id=ctx.tenant_id, stream=ctx.stream, store=ctx.store,
+                        stream=ctx.stream, store=ctx.store,
                     )
                 except Exception:
                     pass

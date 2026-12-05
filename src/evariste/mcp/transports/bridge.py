@@ -463,7 +463,7 @@ class _Bridge:
         note = is_note_call(msg)
         # A note is only checked here (node id, label, size); the writer does
         # nothing because the gateway's store is the one that keeps it.
-        ctx = Context(annotation_writer=lambda *_: None, tenant_id="local",
+        ctx = Context(annotation_writer=lambda *_: None,
                       snapshot_version=getattr(self.live, "version", None) or "local") if note else None
         try:
             reply = await loop.run_in_executor(None, lambda: answer_locally(msg, graph, ctx))

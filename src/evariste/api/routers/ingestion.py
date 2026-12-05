@@ -2,27 +2,22 @@
 
 from __future__ import annotations
 
+import asyncio
+import logging
 from dataclasses import asdict
-from typing import Any, Dict, Optional
+from typing import Any, Dict, Optional, Tuple
 
-# FastAPI / Pydantic are imported at module top because this module IS the gateway HTTP layer — there's no.
-from fastapi import APIRouter, Depends, Header, HTTPException, Request
+from fastapi import APIRouter, Header, HTTPException, Request
 from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel, Field
 
+from evariste.graph.digest import canonical_version
+from evariste.repositories import GraphSnapshotMeta, Store
 from evariste.services.activity import notify_snapshot
 from evariste.services.graph_cache import GraphCache
-from evariste.repositories import GraphSnapshotMeta, Store
-from evariste.auth.tenancy import Tenant
-from evariste.auth.deps import make_bearer_dep
-from evariste.graph.digest import canonical_version
-
-
-# Pydantic request / response shapes
 
 
 class ScanResponseMeta(BaseModel):
-    tenant_id: str
     version: str
     nodes: int
     edges: int
@@ -38,42 +33,18 @@ class ScanUploadBody(BaseModel):
 
     nodes: list[dict[str, Any]] = Field(default_factory=list)
     edges: list[dict[str, Any]] = Field(default_factory=list)
-    # The wrapper fields ``format`` / ``ev_version`` are accepted but
-    # ignored on the server side (see canonical_version's docstring).
     format: Optional[int] = None
     ev_version: Optional[str] = None
-    # Scan-time warnings (wrong scan root), shown by ``brief``; not hashed.
     warnings: list[str] = Field(default_factory=list)
-    # React hook calls for ``react_hooks``; not hashed.
     hook_calls: list[list[Any]] = Field(default_factory=list)
-    # Scanned file text by path, so hosted ``excerpt`` / ``call_sites``
-    # answer without the checkout. Hashed (see ``canonical_version``).
     sources: dict[str, str] = Field(default_factory=dict)
 
 
-# Router factory
-
-
-def _record_scan_audit(store: Store, tenant_id: str, computed: str, meta) -> None:
-    """Best-effort audit stamp on a successful ingest."""
-    try:
-        store.audit.record(
-            tenant_id=tenant_id, event="scan.upload",
-            metadata={
-                "version": computed[:12],
-                "nodes": meta.nodes,
-                "edges": meta.edges,
-            },
-        )
-    except Exception:                                                # pragma: no cover
-        pass
-
-
 def _derive_and_store_annotations(
-    store: Store, tenant_id: str, computed: str, payload_dict: Dict[str, Any],
+    store: Store, computed: str, payload_dict: Dict[str, Any],
     *, stream: Optional[str] = None, prev_version: Optional[str] = None,
 ) -> None:
-    """Petit-poucet (Phase 2) auto-labeling, run once per upload."""
+    """Auto-label a newly uploaded graph and close any open episode."""
     try:
         from evariste.graph.annotations import derive_annotations
         from evariste.graph.model import Graph
@@ -82,39 +53,33 @@ def _derive_and_store_annotations(
         deserialize_graph(payload_dict, _g)
         anns = derive_annotations(_g)
         if anns:
-            store.annotations.put(tenant_id, computed, anns)
-        open_ep = store.episodes.latest_open(tenant_id, stream)
+            store.annotations.put(computed, anns)
+        open_ep = store.episodes.latest_open(stream)
         base_ver = (open_ep.start_snapshot if open_ep and open_ep.start_snapshot else prev_version)
         if open_ep is not None and base_ver and base_ver != computed:
-            old_g = store.snapshots.load_graph(tenant_id, base_ver)
+            old_g = store.snapshots.load_graph(base_ver)
             if old_g is not None:
                 from evariste.agent.episodes import close_open_episode
                 close_open_episode(
                     old_g, _g,
-                    tenant_id=tenant_id, stream=stream,
+                    stream=stream,
                     new_version=computed, store=store,
                 )
     except Exception as e:                                           # pragma: no cover
-        import logging
         logging.getLogger(__name__).warning(
-            "annotation derivation failed on POST /v1/scan "
-            "for tenant=%s version=%s: %r",
-            tenant_id, computed, e,
+            "annotation derivation failed on POST /v1/scan version=%s: %r",
+            computed, e,
         )
 
 
 def _register_scan_routes(
-    router: APIRouter, store: Store, cache: GraphCache, bearer_dep
+    router: APIRouter, store: Store, cache: GraphCache
 ) -> None:
     """Attach the three ``/v1/scan*`` endpoints to ``router``."""
 
     @router.head("/scan", status_code=200)
-    async def _head_scan(
-        version: str,
-        tenant: Tenant = Depends(bearer_dep),
-    ) -> Response:
-        # Empty body either way — this is a HEAD, the status code IS the answer. 200 = present, 404 = absent.
-        if store.snapshots.exists(tenant.id, version):
+    async def _head_scan(version: str) -> Response:
+        if store.snapshots.exists(version):
             return Response(status_code=200)
         return Response(status_code=404)
 
@@ -122,7 +87,6 @@ def _register_scan_routes(
     async def _post_scan(
         body: ScanUploadBody,
         request: Request,                                            # noqa: ARG001
-        tenant: Tenant = Depends(bearer_dep),
         x_evariste_version: Optional[str] = Header(default=None),
         x_evariste_stream: Optional[str] = Header(default=None),
     ) -> JSONResponse:
@@ -141,23 +105,21 @@ def _register_scan_routes(
             stream = (x_evariste_stream or "").strip()[:80] or None
             if stream and stream.startswith("project:"):
                 raise HTTPException(status_code=400, detail="project_stream_reserved")
-            already_had = store.snapshots.exists(tenant.id, computed)
-            prev_meta = store.snapshots.latest(tenant.id, stream=stream, legacy_fallback=False)
-            meta = store.snapshots.put(tenant.id, computed, payload_dict, stream=stream)
-            _record_scan_audit(store, tenant.id, computed, meta)
-            cache.evict(tenant.id, computed)
+            already_had = store.snapshots.exists(computed)
+            prev_meta = store.snapshots.latest(stream=stream, legacy_fallback=False)
+            meta = store.snapshots.put(computed, payload_dict, stream=stream)
+            cache.evict(computed)
             if not already_had:
                 _derive_and_store_annotations(
-                    store, tenant.id, computed, payload_dict,
+                    store, computed, payload_dict,
                     stream=stream,
                     prev_version=prev_meta.version if prev_meta else None,
                 )
             return computed, stream, meta
 
-        import asyncio
         computed, stream, meta = await asyncio.to_thread(_ingest)
         notify_snapshot(
-            tenant.id, computed,
+            computed,
             nodes=meta.nodes, edges=meta.edges, stream=stream,
         )
         return JSONResponse(
@@ -166,10 +128,8 @@ def _register_scan_routes(
         )
 
     @router.get("/scan/latest", status_code=200)
-    async def _latest_scan(
-        tenant: Tenant = Depends(bearer_dep),
-    ) -> JSONResponse:
-        meta = store.snapshots.latest(tenant.id)
+    async def _latest_scan() -> JSONResponse:
+        meta = store.snapshots.latest()
         if meta is None:
             raise HTTPException(status_code=404, detail="no_snapshots")
         return JSONResponse(content=ScanResponseMeta.of(meta).model_dump())
@@ -200,37 +160,36 @@ class ProjectSyncResponse(BaseModel):
     files: list[str]
 
 
-def _register_link_routes(router: APIRouter, store: Store, bearer_dep) -> None:
-    """``evariste link``: list projects, and merge a linked checkout's upload into its project (see :mod:`.live_link`)."""
+def _register_link_routes(router: APIRouter, store: Store) -> None:
+    """``evariste link``: list projects, and merge a linked checkout's upload into its project."""
     from fastapi.concurrency import run_in_threadpool
 
     from evariste.services.live_link import merge_repo_upload, publish_edit
 
     @router.get("/projects", response_model=LinkedProjectList)
-    async def _linkable_projects(tenant: Tenant = Depends(bearer_dep)) -> LinkedProjectList:
+    async def _linkable_projects() -> LinkedProjectList:
         return LinkedProjectList(projects=[
             LinkedProject(id=p["id"], name=p["name"],
-                          repos=[r.name for r in store.repos.list_for_project(tenant.id, p["id"])])
-            for p in store.projects.list(tenant.id)
+                          repos=[r.name for r in store.repos.list_for_project(p["id"])])
+            for p in store.projects.list()
         ])
 
     @router.post("/projects/{project_id}/sync", response_model=ProjectSyncResponse)
     async def _sync_project(
         project_id: str,
         body: ProjectSyncBody,
-        tenant: Tenant = Depends(bearer_dep),
     ) -> ProjectSyncResponse:
-        if store.projects.get(tenant.id, project_id) is None:
-            raise HTTPException(status_code=403, detail="not_your_project")
+        if store.projects.get(project_id) is None:
+            raise HTTPException(status_code=404, detail="project_not_found")
         try:
             result = await run_in_threadpool(
-                merge_repo_upload, store, tenant.id, project_id, body.version, body.repo)
+                merge_repo_upload, store, project_id, body.version, body.repo)
         except ValueError as e:
             raise HTTPException(status_code=409, detail=str(e)) from e
         if result is None:
             raise HTTPException(status_code=404, detail="upload_first")
         if result.changed:
-            publish_edit(tenant.id, project_id, result,
+            publish_edit(project_id, result,
                          who=body.who, repo=body.repo, branch=body.branch)
         return ProjectSyncResponse(
             version=result.version, nodes=result.nodes, edges=result.edges,
@@ -241,7 +200,6 @@ def _register_link_routes(router: APIRouter, store: Store, bearer_dep) -> None:
 def make_router(store: Store, cache: GraphCache) -> APIRouter:
     """Build the ``/v1/scan`` router wired to a specific store + cache."""
     router = APIRouter(prefix="/v1", tags=["scan"])
-    bearer_dep = make_bearer_dep(store)
-    _register_scan_routes(router, store, cache, bearer_dep)
-    _register_link_routes(router, store, bearer_dep)
+    _register_scan_routes(router, store, cache)
+    _register_link_routes(router, store)
     return router

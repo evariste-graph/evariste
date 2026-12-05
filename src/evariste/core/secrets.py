@@ -15,9 +15,9 @@ def _key_file() -> Path:
     raw = os.getenv("EVARISTE_SECRET_KEY_FILE")
     if raw:
         return Path(raw)
-    tenants_db = os.getenv("EVARISTE_TENANTS_DB")
-    if tenants_db:
-        vol_key = Path(tenants_db).resolve().parent / "secret.key"
+    db_path = os.getenv("EVARISTE_DB_PATH") or os.getenv("EVARISTE_TENANTS_DB")
+    if db_path:
+        vol_key = Path(db_path).resolve().parent / "secret.key"
         legacy = Path.home() / ".evariste" / "server" / "secret.key"
         if not vol_key.is_file() and legacy.is_file():
             try:

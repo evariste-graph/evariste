@@ -1,14 +1,13 @@
-"""A project's hosted workspace: checkout heads, branches, files, revert, and push."""
+"""A project's workspace: checkout heads, branches, files, revert, and push."""
 
 from __future__ import annotations
 
 import logging
-from typing import Optional, Tuple
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response
 
-from evariste.api.deps import _get_store, _user_dep
-from evariste.api.routers.projects.preview import (  # noqa: F401 (re-exported for callers/tests)
+from evariste.api.deps import _get_store
+from evariste.api.routers.projects.preview import (  # noqa: F401
     _LIVE_COOKIE,
     _OUR_COOKIES,
     _PROXY_COOL_STEPS,
@@ -16,9 +15,7 @@ from evariste.api.routers.projects.preview import (  # noqa: F401 (re-exported f
     _PROXY_FAILS,
     _building_page,
     _clear_live_cookie,
-    _live_access,
     _live_cookie_path,
-    _live_tenant_id,
     _no_frontend_page,
     _offline_preview_page,
     _preview_apps,
@@ -30,7 +27,6 @@ from evariste.api.routers.projects.preview import (  # noqa: F401 (re-exported f
     _set_live_cookie,
     serve_live_proxy,
 )
-from evariste.auth.tenancy import Tenant
 from evariste.repositories import Store
 from evariste.schemas.ask import RepoRevision
 from evariste.schemas.workspace import (
@@ -45,15 +41,12 @@ from evariste.schemas.workspace import (
 
 log = logging.getLogger(__name__)
 
-# Module-level router — see sibling modules for the rationale.
 router = APIRouter(prefix="/user", tags=["user"])
 
 
-def _require_workspace(tenant_id: str, project_id: str, store: Store):
+def _require_workspace(project_id: str, store: Store):
     from evariste.services.repo_workspace import ensure_workspace
-    session = ensure_workspace(
-        tenant_id=tenant_id, project_id=project_id, store=store,
-    )
+    session = ensure_workspace(project_id=project_id, store=store)
     if session is None:
         raise HTTPException(
             status_code=409,
@@ -66,40 +59,32 @@ def _require_workspace(tenant_id: str, project_id: str, store: Store):
 def get_workspace(
     project_id: str,
     response: Response,
-    auth: Tuple[Tenant, Optional[str]] = Depends(_user_dep),
     store: Store = Depends(_get_store),
 ) -> WorkspaceState:
-    """Heads and history for every repo in the lasting checkout."""
-    tenant, _ = auth
-    if store.projects.get(tenant.id, project_id) is None:
+    """Heads and history for every repo in the workspace checkout."""
+    if store.projects.get(project_id) is None:
         raise HTTPException(status_code=404, detail="project not found")
     from evariste.services.preview import current as preview_current
     from evariste.services.preview import failures as preview_failures
     from evariste.services.preview import resume_if_killed_by_deploy
     from evariste.services.repo_workspace import ensure_workspace, heads
-    session = ensure_workspace(
-        tenant_id=tenant.id, project_id=project_id, store=store,
-    )
-    preview = preview_current(tenant.id, project_id)
+    session = ensure_workspace(project_id=project_id, store=store)
+    preview = preview_current(project_id)
     if preview is None:
-        preview = resume_if_killed_by_deploy(store, tenant.id, project_id)
-    preview_hash = store.projects.ensure_preview_hash(tenant.id, project_id)
+        preview = resume_if_killed_by_deploy(store, project_id)
+    preview_hash = store.projects.ensure_preview_hash(project_id)
     if preview is not None and preview.auth_token and preview_hash:
         _set_live_cookie(response, preview.auth_token, preview_hash=preview_hash)
     apps = _preview_apps(preview, preview_hash=preview_hash, project_id=project_id)
-    # Live apps stuck after a compile error surface here too (not only when
-    # the whole preview process is gone).
     live_fails = [f"{a.repo}: {a.log.splitlines()[0]}" for a in apps if a.failed and a.log]
     preview_errors = live_fails if live_fails else (
-        [] if preview else preview_failures(tenant.id, project_id)
+        [] if preview else preview_failures(project_id)
     )
-    # An Expo app alone has no frame: it opens on a phone or the simulator.
     framed = preview is not None and any(not s.native for s in preview.services)
     public = (
         f"/p/{preview_hash}/" if preview_hash
         else f"/user/projects/{project_id}/live/"
     )
-    # Always advertise the permanent path once a hash exists — offline hits show a "Launch app" page; while.
     preview_url = (
         next((a.url for a in apps if a.url and a.running and a.ready), None)
         or next((a.url for a in apps if a.url), None)
@@ -117,9 +102,7 @@ def get_workspace(
     for head in heads(session):
         history = [
             RepoRevision(repo=r.repo_name, sha=r.sha, message=r.message)
-            for r in store.revisions.list(
-                tenant.id, project_id, repo_name=head.name, limit=20,
-            )
+            for r in store.revisions.list(project_id, repo_name=head.name, limit=20)
         ]
         rows.append(WorkspaceRepoState(
             name=head.name,
@@ -143,15 +126,13 @@ def get_workspace(
 def get_workspace_branches(
     project_id: str,
     refresh: bool = Query(default=False),
-    auth: Tuple[Tenant, Optional[str]] = Depends(_user_dep),
     store: Store = Depends(_get_store),
 ) -> BranchList:
-    """Every repo's branches for the chat's branch picker, the remote's as last fetched (fetched again with ``refresh``)."""
-    tenant, _ = auth
-    if store.projects.get(tenant.id, project_id) is None:
+    """Every repo's branches for the chat's branch picker."""
+    if store.projects.get(project_id) is None:
         raise HTTPException(status_code=404, detail="project not found")
     from evariste.services.repo_workspace import list_branches
-    session = _require_workspace(tenant.id, project_id, store)
+    session = _require_workspace(project_id, store)
     return BranchList(repos=[
         RepoBranchList(repo=b.name, current=b.current, default=b.default,
                        local=b.local, remote=b.remote)
@@ -164,15 +145,13 @@ def get_workspace_files(
     project_id: str,
     q: str = Query(default="", max_length=200),
     limit: int = Query(default=50, ge=1, le=200),
-    auth: Tuple[Tenant, Optional[str]] = Depends(_user_dep),
     store: Store = Depends(_get_store),
 ) -> FileList:
     """Tracked files in the checkout matching ``q``, to join to a chat turn."""
-    tenant, _ = auth
-    if store.projects.get(tenant.id, project_id) is None:
+    if store.projects.get(project_id) is None:
         raise HTTPException(status_code=404, detail="project not found")
     from evariste.services.repo_workspace import list_files
-    session = _require_workspace(tenant.id, project_id, store)
+    session = _require_workspace(project_id, store)
     return FileList(files=list_files(session, q, limit))
 
 
@@ -181,17 +160,13 @@ def revert_workspace(
     project_id: str,
     body: RevertBody,
     response: Response,
-    auth: Tuple[Tenant, Optional[str]] = Depends(_user_dep),
     store: Store = Depends(_get_store),
 ) -> WorkspaceState:
     """Reset one repo to a previous chat commit. Other repos stay."""
-    tenant, user_id = auth
-    if store.projects.get(tenant.id, project_id) is None:
+    if store.projects.get(project_id) is None:
         raise HTTPException(status_code=404, detail="project not found")
-    from evariste.services.teams import require_project_access
-    require_project_access(store, tenant.id, user_id, project_id, "write")
     from evariste.services.repo_workspace import rescan_workspace, revert_repo
-    session = _require_workspace(tenant.id, project_id, store)
+    session = _require_workspace(project_id, store)
     try:
         revert_repo(session, body.repo, body.sha)
     except ValueError as exc:
@@ -199,32 +174,26 @@ def revert_workspace(
     except RuntimeError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     try:
-        rescan_workspace(session, store, tenant.id)
+        rescan_workspace(session, store)
     except Exception:
         log.exception("rescan after revert failed for %s", project_id)
-    return get_workspace(project_id, response, auth, store)
+    return get_workspace(project_id, response, store)
 
 
 @router.post("/projects/{project_id}/workspace/push")
 def push_workspace(
     project_id: str,
     body: PushBody,
-    auth: Tuple[Tenant, Optional[str]] = Depends(_user_dep),
     store: Store = Depends(_get_store),
 ) -> dict:
     """Push the Évariste branch."""
-    tenant, user_id = auth
-    if store.projects.get(tenant.id, project_id) is None:
+    if store.projects.get(project_id) is None:
         raise HTTPException(status_code=404, detail="project not found")
     from evariste.services.repo_workspace import commit_session, current_branches, push_repo
-    from evariste.services.teams import require_branch, require_project_access
-    access = require_project_access(store, tenant.id, user_id, project_id, "write")
-    session = _require_workspace(tenant.id, project_id, store)
+    session = _require_workspace(project_id, store)
     try:
         on_branch = []
         for name, branch, default in current_branches(session, body.repo):
-            require_branch(access, default if body.onto_default else branch,
-                           default_branch=default, pushing=True)
             if branch and (body.onto_default or branch != default):
                 on_branch.append(name)
         committed = commit_session(session, "Uncommitted changes, committed on push",
@@ -239,7 +208,4 @@ def push_workspace(
             r["committed"] = any(c["repo"] == r["repo"] for c in committed)
     except ValueError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
-    store.audit.record(tenant_id=tenant.id, user_id=user_id, event="workspace.push",
-                       metadata={"project_id": project_id, "onto_default": body.onto_default,
-                                 "repos": [r["repo"] for r in results if r["ok"]]})
     return {"ok": all(r["ok"] for r in results), "repos": results}

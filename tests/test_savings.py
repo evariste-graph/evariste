@@ -88,10 +88,9 @@ def test_detail_explains_the_number(tmp_path: Path) -> None:
         "measured": True,
     }]
     store = Store(db_path=tmp_path / "d.db")
-    tenant, _ = store.tenants.create(email="d@example.com", display_name="t")
-    store.savings.log(tenant.id, "p1", tokens_saved=720, seconds_saved=5,
+    store.savings.log("p1", tokens_saved=720, seconds_saved=5,
                       tool_calls=1, detail=d)
-    assert store.savings.list(tenant.id, "p1")[0].detail == d
+    assert store.savings.list("p1")[0].detail == d
 
 
 def test_missing_usage_records_no_tokens() -> None:
@@ -293,9 +292,8 @@ def test_complete_openai_returns_the_usage_block() -> None:
 
 def test_store_accumulates_project_savings(tmp_path: Path) -> None:
     store = Store(db_path=tmp_path / "s.db")
-    tenant, _raw = store.tenants.create(email="save@example.com", display_name="t")
-    project = store.projects.create(tenant_id=tenant.id, name="demo", description="")
-    empty = store.savings.totals(tenant.id, project.id)
+    project = store.projects.create(name="demo", description="")
+    empty = store.savings.totals(project.id)
     assert empty == {
         "tokens_saved": 0,
         "seconds_saved": 0,
@@ -303,14 +301,14 @@ def test_store_accumulates_project_savings(tmp_path: Path) -> None:
         "tool_calls": 0,
     }
     store.savings.add_turn(
-        tenant.id, project.id,
+        project.id,
         tokens_saved=1200, seconds_saved=9, tool_calls=2,
     )
     store.savings.add_turn(
-        tenant.id, project.id,
+        project.id,
         tokens_saved=300, seconds_saved=2, tool_calls=1,
     )
-    totals = store.savings.totals(tenant.id, project.id)
+    totals = store.savings.totals(project.id)
     assert totals["tokens_saved"] == 1500
     assert totals["seconds_saved"] == 11
     assert totals["turns"] == 2

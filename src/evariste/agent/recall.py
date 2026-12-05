@@ -146,7 +146,6 @@ def recall(
     stamps: Optional[Sequence[Annotation]] = None,
     limit: int = 24,
     hypergraph: Optional[Any] = None,
-    tenant_id: Optional[str] = None,
     stream: Optional[str] = None,
     snapshot_version: Optional[str] = None,
     store: Optional[Any] = None,
@@ -248,7 +247,7 @@ def recall(
             item["matched"] = row["why"][:3]
         from evariste.agent.episodes import learned_episode_prior, start_episode
         ep_boosts, hist_motif = learned_episode_prior(
-            q, g, tenant_id=tenant_id, stream=stream, store=store,
+            q, g, stream=stream, store=store,
         )
         for nid, boost in ep_boosts.items():
             item = by_id.get(nid)
@@ -344,7 +343,6 @@ def recall(
                 confidence=gate["confidence"],
                 motif=gate["motif"],
                 graph=g,
-                tenant_id=tenant_id,
                 stream=stream,
                 snapshot_version=snapshot_version,
                 store=store,

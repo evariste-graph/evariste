@@ -76,9 +76,8 @@ class Context:
     # HTTP timeout for remote fetches.
     http_timeout: float = 3.0
 
-    # Optional per-tenant runtime event store, set by the gateway WS handler.
+    # Optional workspace runtime event store, set by the gateway WS handler.
     events_store: Optional[EventStore] = None
-    tenant_id: Optional[str] = None
 
     # Active snapshot version for this connection.
     snapshot_version: Optional[str] = None
@@ -89,7 +88,7 @@ class Context:
     # Snapshot stream of this session (``local:<hash>`` /
     # ``project:<id>``); flags are filed under it.
     stream: Optional[str] = None
-    # ``writer(tenant_id, stream, snapshot_version, record) -> id`` for the ``flag`` tool.
+    # ``writer(stream, snapshot_version, record) -> id`` for the ``flag`` tool.
     flag_writer: Optional[Any] = None
     # Server-side repository bundle when running on the hosted gateway.
     store: Optional[Any] = None

@@ -8,15 +8,13 @@ import logging
 from typing import Any, Callable, Dict, List, Literal, Optional, Tuple
 
 import httpx
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
 
 from evariste.mcp.context import Context
 from evariste.services.graph_cache import GraphCache
 from evariste.services.events import EventStore
-from evariste.auth.deps import make_bearer_dep
 from evariste.repositories import Store
-from evariste.auth.tenancy import Tenant
 from evariste.services.agent_providers import (
     complete_anthropic,
     complete_gemini,
@@ -24,7 +22,7 @@ from evariste.services.agent_providers import (
     llm_tool_specs,
     sanitize_openai_messages,
 )
-from evariste.services.agent_tools import invoke_tool_for_tenant, mcp_tool_result_text
+from evariste.services.agent_tools import invoke_tool, mcp_tool_result_text
 
 _log = logging.getLogger(__name__)
 
@@ -104,19 +102,17 @@ def make_agent_router(
     events: EventStore,
 ) -> APIRouter:
     router = APIRouter(prefix="/v1/agent", tags=["agent"])
-    bearer_dep = make_bearer_dep(store)
     tool_specs = llm_tool_specs()
 
     @router.post("/invoke-tool", response_model=InvokeToolResponse)
     def _invoke_tool(
         payload: InvokeToolBody,
-        tenant: Tenant = Depends(bearer_dep),
     ) -> InvokeToolResponse:
         """One hosted tool call — used by ``evariste chat`` (local LLM + BYOK)."""
         try:
-            text = invoke_tool_for_tenant(
+            text = invoke_tool(
                 store, cache, events,
-                tenant.id, payload.name, payload.arguments,
+                payload.name, payload.arguments,
             )
         except FileNotFoundError as e:
             raise HTTPException(status_code=400, detail=str(e)) from e
@@ -125,10 +121,9 @@ def make_agent_router(
     @router.post("/turn", response_model=AgentTurnResponse)
     async def _turn(
         body: AgentTurnRequest,
-        tenant: Tenant = Depends(bearer_dep),
     ) -> AgentTurnResponse:
         return await run_agent_turn(
-            body, tenant_id=tenant.id,
+            body,
             store=store, cache=cache, events=events,
             tool_specs=tool_specs,
         )
@@ -234,7 +229,6 @@ def compact_tool_results(live: List[Tuple[int, Dict[str, Any]]], round_no: int, 
 async def run_agent_turn(
     body: AgentTurnRequest,
     *,
-    tenant_id: str,
     store: Store,
     cache: GraphCache,
     events: EventStore,
@@ -265,10 +259,10 @@ async def run_agent_turn(
         _event({"type": kind, "text": text})
     from evariste.core.telemetry import span
     from evariste.graph.annotations import merge_annotations
-    from evariste.services.graph_load import bind_graph_memory, load_tenant_memory
+    from evariste.services.graph_load import bind_graph_memory, load_memory
 
     def _load_graph_and_memory():
-        g, _ver, mem = load_tenant_memory(store, cache, tenant_id, None)
+        g, _ver, mem = load_memory(store, cache, None)
         return g, mem
 
     try:
@@ -285,10 +279,9 @@ async def run_agent_turn(
         server_url=None,
         auth_token=None,
         events_store=events,
-        tenant_id=tenant_id,
         stream=stream,
-        flag_writer=lambda tid, strm, ver, rec: store.flags.put(
-            tid, stream=strm, snapshot_version=ver, **rec).id,
+        flag_writer=lambda strm, ver, rec: store.flags.put(
+            stream=strm, snapshot_version=ver, **rec).id,
     )
     if initial_shown:
         ctx.seed_shown(initial_shown)

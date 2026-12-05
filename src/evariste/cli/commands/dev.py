@@ -44,7 +44,7 @@ def add_view(sp: argparse._SubParsersAction) -> None:
     """Register ``evariste view PATH`` — upload, then open the dashboard."""
     p = sp.add_parser(
         "view",
-        help="Scan a file/dir, upload to your tenant, open the dashboard.",
+        help="Scan a file/dir, upload to the server, open the dashboard.",
         description=(
             "Scan PATH locally, upload the graph to your configured "
             "Évariste gateway using the API key from `evariste login`, "

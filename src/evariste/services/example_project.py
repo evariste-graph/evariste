@@ -30,25 +30,24 @@ def is_example(project) -> bool:
     return getattr(project, "kind", None) == EXAMPLE_KIND
 
 
-def ensure_example_project(store, tenant_id: str) -> None:
-    """Insert the example row the first time this tenant lists projects."""
-    tenant = store.tenants.get(tenant_id)
-    if tenant is None or tenant.example_seeded_at:
+def ensure_example_project(store) -> None:
+    """Insert the example project once for a fresh workspace."""
+    from sqlalchemy import text
+    with store.db.engine.begin() as conn:
+        seeded = conn.execute(text("PRAGMA user_version")).scalar() or 0
+        if seeded >= 1:
+            return
+        conn.execute(text("PRAGMA user_version = 1"))
+    if store.projects.list():
         return
-    rows = store.projects.list(tenant_id)
-    if not any(row.get("kind") == EXAMPLE_KIND for row in rows):
-        try:
-            store.projects.create(
-                tenant_id=tenant_id,
-                name=EXAMPLE_NAME,
-                description=EXAMPLE_DESCRIPTION,
-                kind=EXAMPLE_KIND,
-            )
-        except IntegrityError:
-            # Another request created it at the same moment, or the user
-            # already has a project of their own with this name.
-            pass
-    store.tenants.update(tenant_id, example_seeded_at=now())
+    try:
+        store.projects.create(
+            name=EXAMPLE_NAME,
+            description=EXAMPLE_DESCRIPTION,
+            kind=EXAMPLE_KIND,
+        )
+    except IntegrityError:
+        pass
 
 
 def example_root() -> Optional[Path]:

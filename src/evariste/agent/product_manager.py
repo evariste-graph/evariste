@@ -213,9 +213,8 @@ class Session:
     db_container: str = ""
     database_url_docker: str = ""
     database_url_host: str = ""
-    tenants_db: str = ""
+    workspace_db: str = ""
     api_key: str = ""
-    tenant_id: str = ""
     docker_gateway: bool = False
     evariste_root: Optional[str] = None
 
@@ -571,8 +570,7 @@ def write_sandbox_compose(
             "    ports:",
             f'      - "{session.gateway_port}:8080"',
             "    environment:",
-            "      EVARISTE_TENANTS_DB: /data/tenants.db",
-            "      EVARISTE_PUBLIC_SIGNUP: \"1\"",
+            "      EVARISTE_DB_PATH: /data/workspace.db",
             "      EVARISTE_HOST: 0.0.0.0",
             "      EVARISTE_PORT: \"8080\"",
             "    volumes:",
@@ -670,24 +668,13 @@ def run_compose(argv: List[str], *, cwd: Optional[Path] = None) -> None:
 
 # Local gateway (isolated SQLite — never the Fly volume)
 
-def mint_local_tenant(tenants_db: Path, handle: str) -> Tuple[str, str]:
-    """Create a **test** key in the sandbox SQLite file."""
+def init_local_store(workspace_db: Path) -> None:
+    """Initialize the isolated sandbox SQLite workspace database."""
     from evariste.repositories import Store
 
-    tenants_db.parent.mkdir(parents=True, exist_ok=True)
-    store = Store(tenants_db)
-    try:
-        tenant, raw = store.tenants.create(
-            plan="dev",
-            sub_status="active",
-            key_label=f"pm-{handle}",
-            live_key=False,
-            display_name=f"productmanager:{handle}",
-            email=f"{handle}@sandbox.evariste.local",
-        )
-        return tenant.id, raw
-    finally:
-        store.close()
+    workspace_db.parent.mkdir(parents=True, exist_ok=True)
+    store = Store(workspace_db)
+    store.close()
 
 
 def write_sandbox_config(
@@ -805,21 +792,20 @@ def wire_repo_mcp(repo: Path, wrapper: Path) -> None:
     _git_exclude_cursor_dir(repo)
 
 
-def start_local_gateway(*, tenants_db: Path, port: int, host: str = "127.0.0.1") -> int:
+def start_local_gateway(*, workspace_db: Path, port: int, host: str = "127.0.0.1") -> int:
     """Spawn ``evariste-server`` against the **sandbox** SQLite file."""
     log_path = pm_home() / "gateway.log"
     log = open(log_path, "ab")  # noqa: SIM115 — kept open for the child
     env = os.environ.copy()
-    env["EVARISTE_TENANTS_DB"] = str(tenants_db)
+    env["EVARISTE_DB_PATH"] = str(workspace_db)
     env["EVARISTE_PORT"] = str(port)
     env["EVARISTE_HOST"] = host
-    env["EVARISTE_PUBLIC_SIGNUP"] = "1"
     # Never let a stray production URL leak into the child.
     env.pop("EVARISTE_SERVER_URL", None)
     cmd = [
         sys.executable, "-c",
         "from evariste.cli.main import server_main; raise SystemExit(server_main())",
-        "--tenants-db", str(tenants_db),
+        "--db", str(workspace_db),
         "--port", str(port),
         "--host", host,
     ]
@@ -937,7 +923,7 @@ def build_session(
     )
     root = find_evariste_root(evariste_root)
     home = pm_home()
-    tenants_db = home / "data" / "tenants.db"
+    workspace_db = home / "data" / "workspace.db"
     return Session(
         handle=handle,
         branch=branch,
@@ -952,7 +938,7 @@ def build_session(
         db_container=db_container,
         database_url_docker=docker_dsn,
         database_url_host=host_dsn,
-        tenants_db=str(tenants_db),
+        workspace_db=str(workspace_db),
         docker_gateway=docker_gateway,
         evariste_root=str(root) if root else None,
     )
@@ -1022,14 +1008,12 @@ def start_sandbox(
 ) -> None:
     """Boot a PM sandbox: config → repo wiring → docker → gateway."""
     home = pm_home()
-    tenants_db = Path(session.tenants_db)
+    workspace_db = Path(session.workspace_db)
 
-    # --- Phase 1: identity & config -------------------------------- #
-    tenant_id, api_key = mint_local_tenant(tenants_db, session.handle)
-    session.tenant_id = tenant_id
-    session.api_key = api_key
+    # --- Phase 1: workspace DB & config ---------------------------- #
+    init_local_store(workspace_db)
     write_sandbox_config(
-        api_key=api_key,
+        api_key="",
         server_url=session.gateway_url,
         llm_api_key=llm_api_key,
         llm_provider=llm_provider,
@@ -1050,7 +1034,7 @@ def start_sandbox(
     # --- Phase 4: local gateway (if not dockerised) + health ------- #
     if not session.docker_gateway:
         session.gateway_pid = start_local_gateway(
-            tenants_db=tenants_db, port=session.gateway_port,
+            workspace_db=workspace_db, port=session.gateway_port,
         )
     save_session(session)
     wait_http(f"{session.gateway_http}/v1/health")
@@ -1133,8 +1117,7 @@ def format_status(session: Session) -> str:
         f"product-manager sandbox  handle={session.handle}",
         f"  branch     : {session.branch}",
         f"  gateway    : {session.gateway_http}  (local, not production)",
-        f"  tenants db : {session.tenants_db}",
-        f"  tenant     : {session.tenant_id or '(pending)'}",
+        f"  database   : {session.workspace_db}",
         "  llm        : BYOK (your key, stored locally — Évariste ships none)",
         f"  database   : 127.0.0.1:{session.db_port}  (docker postgres, local)",
         "  repos      :",

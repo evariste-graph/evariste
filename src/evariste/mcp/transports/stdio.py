@@ -94,11 +94,10 @@ def serve_stdio(
 
             local_ks = local_knowledge_store(path)
             if local_ks is not None:
-                ctx.tenant_id = ctx.tenant_id or "local"
                 ctx.snapshot_version = ctx.snapshot_version or "local"
-                ctx.annotation_writer = lambda _tid, _ver, ann: local_ks.save_annotation(ann)
+                ctx.annotation_writer = lambda _ver, ann: local_ks.save_annotation(ann)
                 ctx.annotation_deleter = (
-                    lambda _tid, _ver, nid, lbl: local_ks.delete_annotation(nid, lbl)
+                    lambda _ver, nid, lbl, _src="agent": local_ks.delete_annotation(nid, lbl)
                 )
                 saved_anns = local_ks.list_annotations()
                 if saved_anns:

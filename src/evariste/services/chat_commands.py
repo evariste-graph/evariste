@@ -111,25 +111,24 @@ def requested_push_command(text: str, repos: Sequence[str] = ()) -> Optional[Com
     return Command("push", repo)
 
 
-def run(cmd: Command, *, store: Any, tenant_id: str, user_id: Optional[str],
-        project_id: str, access: Any, session: Any, graph: Any = None) -> str:
+def run(cmd: Command, *, store: Any,
+        project_id: str, session: Any, graph: Any = None) -> str:
     """Do ``cmd`` and say what happened, in the chat's words."""
     if cmd.action in ("push", "push_main"):
-        return _push(cmd, store=store, tenant_id=tenant_id, user_id=user_id,
-                     project_id=project_id, access=access, session=session)
+        return _push(cmd, store=store, session=session)
     from evariste.services import preview
     if cmd.action == "preview_stop":
-        preview.stop(tenant_id, project_id)
+        preview.stop(project_id)
         return "Stopped the preview."
     from evariste.services.views import start_live
     reinfer = cmd.action == "preview_fix"
-    if cmd.action == "preview_start" and preview.current(tenant_id, project_id) is not None:
+    if cmd.action == "preview_start" and preview.current(project_id) is not None:
         return "The preview is already running. Open Live to see it."
-    preview.stop(tenant_id, project_id)
-    start_live(session, store, tenant_id, project_id, graph, reinfer=reinfer)
+    preview.stop(project_id)
+    start_live(session, store, project_id, graph, reinfer=reinfer)
     if reinfer:
         from evariste.services import preview_recipes as pr
-        recipes = pr.load_all(store, tenant_id, project_id)
+        recipes = pr.load_all(store, project_id)
         ok = [n for n, r in recipes.items() if r.verified_at and not r.last_error]
         bad = [f"{n} ({r.last_error or 'unverified'})"
                for n, r in recipes.items() if not r.verified_at or r.last_error]
@@ -144,16 +143,12 @@ def run(cmd: Command, *, store: Any, tenant_id: str, user_id: Optional[str],
             "a large app can take several minutes the first time.")
 
 
-def _push(cmd: Command, *, store: Any, tenant_id: str, user_id: Optional[str],
-          project_id: str, access: Any, session: Any) -> str:
+def _push(cmd: Command, *, store: Any, session: Any) -> str:
     from evariste.services.repo_workspace import commit_session, current_branches, push_repo
-    from evariste.services.teams import require_branch
 
     onto_default = cmd.action == "push_main"
     on_branch: List[str] = []
     for name, branch, default in current_branches(session, cmd.repo):
-        require_branch(access, default if onto_default else branch,
-                       default_branch=default, pushing=True)
         if branch and (onto_default or branch != default):
             on_branch.append(name)
     if on_branch:
@@ -163,16 +158,11 @@ def _push(cmd: Command, *, store: Any, tenant_id: str, user_id: Optional[str],
         except Exception:
             pass
     if onto_default:
-        # Push the working branch first so origin has both the branch and default.
         try:
             push_repo(session, cmd.repo, onto_default=False)
         except Exception:
             pass
     results = push_repo(session, cmd.repo, onto_default=onto_default)
-    store.audit.record(tenant_id=tenant_id, user_id=user_id, event="workspace.push",
-                       metadata={"project_id": project_id, "onto_default": onto_default,
-                                 "repos": [r["repo"] for r in results if r["ok"]],
-                                 "via": "chat"})
     branches = {name: (default if onto_default else branch)
                 for name, branch, default in current_branches(session, cmd.repo)}
     lines = []

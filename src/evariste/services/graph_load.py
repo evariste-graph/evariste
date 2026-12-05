@@ -1,4 +1,4 @@
-"""Load a tenant graph, preferring a pinned version then the latest."""
+"""Load a workspace graph, preferring a pinned version then the latest."""
 from __future__ import annotations
 
 from contextlib import contextmanager
@@ -44,21 +44,20 @@ def bind_graph_memory(
             reset(token)
 
 
-def load_tenant_graph(
+def load_graph(
     store: "Store",
     cache: "GraphCache",
-    tenant_id: str,
     requested_version: Optional[str],
 ) -> Tuple["Graph", str]:
     """Return ``(graph, version)``."""
     if requested_version:
-        hit = _from_cache_or_store(store, cache, tenant_id, requested_version)
+        hit = _from_cache_or_store(store, cache, requested_version)
         if hit is not None:
             return hit, requested_version
-    meta = store.snapshots.latest(tenant_id)
+    meta = store.snapshots.latest()
     if meta is None:
-        raise FileNotFoundError(f"no snapshot uploaded for tenant {tenant_id}")
-    hit = _from_cache_or_store(store, cache, tenant_id, meta.version)
+        raise FileNotFoundError("no snapshot uploaded yet")
+    hit = _from_cache_or_store(store, cache, meta.version)
     if hit is None:
         raise FileNotFoundError(f"snapshot {meta.version} not found")
     return hit, meta.version
@@ -67,29 +66,27 @@ def load_tenant_graph(
 def _from_cache_or_store(
     store: "Store",
     cache: "GraphCache",
-    tenant_id: str,
     version: str,
 ) -> Optional["Graph"]:
-    cached = cache.get(tenant_id, version)
+    cached = cache.get(version)
     if cached is not None:
         return cached
-    graph = store.snapshots.load_graph(tenant_id, version)
+    graph = store.snapshots.load_graph(version)
     if graph is None:
         return None
-    cache.put(tenant_id, version, graph)
+    cache.put(version, graph)
     return graph
 
 
-def load_tenant_memory(
+def load_memory(
     store: "Store",
     cache: "GraphCache",
-    tenant_id: str,
     requested_version: Optional[str],
     extra_stamps: Optional[Iterable["Annotation"]] = None,
 ) -> Tuple["Graph", str, List["Annotation"]]:
-    """Same handshake as :func:`load_tenant_graph`, plus the label index."""
+    """Same handshake as :func:`load_graph`, plus the merged label index."""
     from evariste.graph.annotations import merge_annotations
 
-    graph, version = load_tenant_graph(store, cache, tenant_id, requested_version)
-    stored = store.annotations.list(tenant_id, version)
+    graph, version = load_graph(store, cache, requested_version)
+    stored = store.annotations.list(version)
     return graph, version, merge_annotations(graph, stored, extra_stamps)

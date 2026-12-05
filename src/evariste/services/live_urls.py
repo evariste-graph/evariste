@@ -36,11 +36,11 @@ def public_origin() -> str:
     return (os.environ.get("EVARISTE_PUBLIC_URL") or "").rstrip("/")
 
 
-def abs_live_root(store: Any, tenant_id: str, project_id: str) -> str:
+def abs_live_root(store: Any, project_id: str) -> str:
     """``http://localhost:8080/p/{hash}/`` (or relative ``/p/{hash}/``)."""
     from evariste.services.views import _live_public_base
 
-    path = _live_public_base(store, tenant_id, project_id)
+    path = _live_public_base(store, project_id)
     if not path.endswith("/"):
         path += "/"
     origin = public_origin()

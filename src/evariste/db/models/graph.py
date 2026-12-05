@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from typing import Any, Dict, List, Optional
 
-from sqlalchemy import (JSON, BigInteger, Float, ForeignKey, ForeignKeyConstraint, Index,
+from sqlalchemy import (JSON, BigInteger, Float, ForeignKey, Index,
                         Integer, LargeBinary, String, Text)
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -15,11 +15,9 @@ class GraphSnapshot(Base):
 
     __tablename__ = "graph_snapshots"
     __table_args__ = (
-        Index("ix_graph_snapshots_stream", "tenant_id", "stream", "uploaded_at"),
+        Index("ix_graph_snapshots_stream", "stream", "uploaded_at"),
     )
 
-    tenant_id: Mapped[str] = mapped_column(
-        ForeignKey("tenants.id", ondelete="CASCADE"), primary_key=True)
     version: Mapped[str] = mapped_column(String(64), primary_key=True)
     payload: Mapped[bytes] = mapped_column(LargeBinary)
     nodes: Mapped[int] = mapped_column(Integer)
@@ -28,24 +26,16 @@ class GraphSnapshot(Base):
     uploaded_at: Mapped[int] = mapped_column(BigInteger, index=True)
 
 
-def _snapshot_fk() -> ForeignKeyConstraint:
-    """Annotations die with their snapshot."""
-    return ForeignKeyConstraint(["tenant_id", "snapshot_ver"],
-                                ["graph_snapshots.tenant_id", "graph_snapshots.version"],
-                                ondelete="CASCADE")
-
-
 class NodeAnnotation(Base):
     """A label on one node of one snapshot (detector, agent or human)."""
 
     __tablename__ = "node_annotations"
     __table_args__ = (
-        _snapshot_fk(),
-        Index("ix_node_annotations_label", "tenant_id", "snapshot_ver", "label"),
+        Index("ix_node_annotations_label", "snapshot_ver", "label"),
     )
 
-    tenant_id: Mapped[str] = mapped_column(String(32), primary_key=True)
-    snapshot_ver: Mapped[str] = mapped_column(String(64), primary_key=True)
+    snapshot_ver: Mapped[str] = mapped_column(
+        ForeignKey("graph_snapshots.version", ondelete="CASCADE"), primary_key=True)
     node_id: Mapped[str] = mapped_column(Text, primary_key=True)
     label: Mapped[str] = mapped_column(String(120), primary_key=True)
     source: Mapped[str] = mapped_column(String(64), primary_key=True)
@@ -59,13 +49,12 @@ class EdgeAnnotation(Base):
 
     __tablename__ = "edge_annotations"
     __table_args__ = (
-        _snapshot_fk(),
-        Index("ix_edge_annotations_source", "tenant_id", "snapshot_ver", "source_id"),
-        Index("ix_edge_annotations_target", "tenant_id", "snapshot_ver", "target_id"),
+        Index("ix_edge_annotations_source", "snapshot_ver", "source_id"),
+        Index("ix_edge_annotations_target", "snapshot_ver", "target_id"),
     )
 
-    tenant_id: Mapped[str] = mapped_column(String(32), primary_key=True)
-    snapshot_ver: Mapped[str] = mapped_column(String(64), primary_key=True)
+    snapshot_ver: Mapped[str] = mapped_column(
+        ForeignKey("graph_snapshots.version", ondelete="CASCADE"), primary_key=True)
     source_id: Mapped[str] = mapped_column(Text, primary_key=True)
     target_id: Mapped[str] = mapped_column(Text, primary_key=True)
     edge_kind: Mapped[str] = mapped_column(String(32), primary_key=True)
@@ -80,10 +69,9 @@ class AgentFlag(Base):
     """A gap in the graph an agent reported through the ``flag`` tool."""
 
     __tablename__ = "agent_flags"
-    __table_args__ = (Index("ix_agent_flags_tenant", "tenant_id", "created_at"),)
+    __table_args__ = (Index("ix_agent_flags_created", "created_at"),)
 
     id: Mapped[str] = mapped_column(String(32), primary_key=True)
-    tenant_id: Mapped[str] = mapped_column(String(32))
     stream: Mapped[Optional[str]] = mapped_column(String(120))
     snapshot_version: Mapped[Optional[str]] = mapped_column(String(64))
     kind: Mapped[str] = mapped_column(String(32))
@@ -97,15 +85,14 @@ class AgentFlag(Base):
 
 
 class AgentEpisode(Base):
-    """Server-side trajectory from initial ``recall`` query to ground-truth AST diff."""
+    """Workspace trajectory from initial ``recall`` query to ground-truth AST diff."""
 
     __tablename__ = "agent_episodes"
     __table_args__ = (
-        Index("ix_agent_episodes_tenant_stream", "tenant_id", "stream", "status", "created_at"),
+        Index("ix_agent_episodes_stream", "stream", "status", "created_at"),
     )
 
     id: Mapped[str] = mapped_column(String(32), primary_key=True)
-    tenant_id: Mapped[str] = mapped_column(String(32))
     stream: Mapped[Optional[str]] = mapped_column(String(120))
     start_snapshot: Mapped[Optional[str]] = mapped_column(String(64))
     end_snapshot: Mapped[Optional[str]] = mapped_column(String(64))
@@ -126,11 +113,10 @@ class AgentEpisode(Base):
 
 
 class DiffusionState(Base):
-    """Aggregated runtime diffusion hypergraph state per (tenant, stream)."""
+    """Aggregated runtime diffusion hypergraph state per stream."""
 
     __tablename__ = "diffusion_states"
 
-    tenant_id: Mapped[str] = mapped_column(String(32), primary_key=True)
     stream_key: Mapped[str] = mapped_column(String(120), primary_key=True)
     total_runs: Mapped[int] = mapped_column(Integer, default=0)
     edges: Mapped[Dict[str, Any]] = mapped_column(JSON, default=dict)

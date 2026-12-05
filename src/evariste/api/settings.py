@@ -5,6 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import List, Optional
 
+from pydantic import AliasChoices, Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -14,7 +15,10 @@ class ServerSettings(BaseSettings):
     host: str = "0.0.0.0"
     port: int = 8080
 
-    tenants_db: Optional[str] = None
+    db_path: Optional[str] = Field(
+        default=None,
+        validation_alias=AliasChoices("EVARISTE_DB_PATH", "db_path"),
+    )
     scan_path: Optional[Path] = None
     auth_token: Optional[str] = None
     openapi: bool = True
@@ -23,8 +27,8 @@ class ServerSettings(BaseSettings):
     cors_local: bool = True
 
     @property
-    def multi_tenant(self) -> bool:
-        return bool(self.tenants_db)
+    def use_store(self) -> bool:
+        return bool(self.db_path)
 
     @property
     def cors_origin_list(self) -> List[str]:

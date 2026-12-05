@@ -111,7 +111,7 @@ def agent_main(argv: Optional[List[str]] = None) -> int:
         "--no-upload",
         action="store_true",
         help=("Skip the local scan + upload — the gateway must "
-              "already have the graph (legacy single-tenant mode "
+              "already have the graph (standalone dev mode "
               "or a prior agent run on the same content)."),
     )
     parser.add_argument(

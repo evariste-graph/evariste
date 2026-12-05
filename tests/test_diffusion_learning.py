@@ -184,7 +184,7 @@ def test_episode_lifecycle_mcp_to_rescan_learns_motif_and_boosts_recall(tmp_path
     )
 
     g1 = _fresh_scan(tmp_path / "repo")
-    ctx = Context(tenant_id="t_ep", stream="local:dev1", snapshot_version="v1", store=store)
+    ctx = Context(stream="local:dev1", snapshot_version="v1", store=store)
 
     with bind_graph_memory(g1, [], []):
         r1 = dispatch(
@@ -201,7 +201,7 @@ def test_episode_lifecycle_mcp_to_rescan_learns_motif_and_boosts_recall(tmp_path
         )
         assert r2 and not r2["result"]["isError"]
 
-    open_ep = store.episodes.latest_open("t_ep", "local:dev1")
+    open_ep = store.episodes.latest_open("local:dev1")
     assert open_ep is not None
     assert [c["tool"] for c in open_ep.tool_calls] == ["recall", "inspect"]
 
@@ -250,7 +250,7 @@ def test_episode_lifecycle_mcp_to_rescan_learns_motif_and_boosts_recall(tmp_path
     assert hook_id in gdiff.source_changed
 
     closed = close_open_episode(
-        g1, g2, tenant_id="t_ep", stream="local:dev1", new_version="v2", store=store
+        g1, g2, stream="local:dev1", new_version="v2", store=store
     )
     assert closed is not None
     assert closed["motif"] == MOTIF_VERTICAL_PASSTHROUGH
@@ -261,7 +261,7 @@ def test_episode_lifecycle_mcp_to_rescan_learns_motif_and_boosts_recall(tmp_path
     baseline = recall("add subtitle field to items", graph=g2, stamps=[])
     learned = recall(
         "add subtitle field to items on page",
-        graph=g2, stamps=[], tenant_id="t_ep", stream="local:dev1", store=store,
+        graph=g2, stamps=[], stream="local:dev1", store=store,
     )
     base_scores = {h["id"]: h["score"] for h in baseline["hits"]}
     learned_scores = {h["id"]: h["score"] for h in learned["hits"]}
@@ -371,7 +371,7 @@ def test_remote_gateway_events_mcp_and_scan_end_to_end(tmp_path: Path, monkeypat
     from fastapi import FastAPI
     from fastapi.testclient import TestClient
 
-    from evariste.api.mcp_mount import mount_tenant_mcp
+    from evariste.api.mcp_mount import mount_workspace_mcp
     from evariste.api.routers import make_user_router
     from evariste.api.routers.events import make_events_router
     from evariste.api.routers.ingestion import make_router as make_scan_router
@@ -379,7 +379,6 @@ def test_remote_gateway_events_mcp_and_scan_end_to_end(tmp_path: Path, monkeypat
     from evariste.services.events import EventStore
     from evariste.services.graph_cache import GraphCache
 
-    monkeypatch.setenv("EVARISTE_PUBLIC_SIGNUP", "1")
     store = Store(db_path=tmp_path / "gateway.db")
     cache = GraphCache()
     events = EventStore()
@@ -389,14 +388,10 @@ def test_remote_gateway_events_mcp_and_scan_end_to_end(tmp_path: Path, monkeypat
     app.include_router(make_user_router())
     app.include_router(make_scan_router(store, cache))
     app.include_router(make_events_router(store, events))
-    mount_tenant_mcp(app, store, cache, events)
+    mount_workspace_mcp(app, store, cache, events)
 
     client = TestClient(app)
-    reg = client.post("/user/register", json={"email": "dev@evariste.ai", "display_name": "Dev"})
-    assert reg.status_code == 200
-    api_key = reg.json()["api_key"]
-    tenant_id = reg.json()["tenant_id"]
-    headers = {"Authorization": f"Bearer {api_key}"}
+    headers: dict = {}
 
     # 1. Client scans v1 locally and uploads snapshot to remote gateway
     repo = tmp_path / "app"
@@ -438,7 +433,7 @@ def test_remote_gateway_events_mcp_and_scan_end_to_end(tmp_path: Path, monkeypat
         },
     )
     assert ev_resp.status_code == 202
-    diff_state = store.diffusion.get_state(tenant_id, "local:checkout")
+    diff_state = store.diffusion.get_state("local:checkout")
     assert diff_state is not None and diff_state.total_runs == 1
 
     # 3. Remote MCP call opens an episode and leverages persisted diffusion state
@@ -479,7 +474,7 @@ def test_remote_gateway_events_mcp_and_scan_end_to_end(tmp_path: Path, monkeypat
     )
     assert up2.status_code in (200, 201)
 
-    closed_eps = store.episodes.list_closed(tenant_id, stream="local:checkout")
+    closed_eps = store.episodes.list_closed(stream="local:checkout")
     assert len(closed_eps) == 1
     assert set(closed_eps[0].changed_nodes or []) == {
         by_label["create_order"],

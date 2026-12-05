@@ -68,29 +68,25 @@ ProgressCallback = Callable[["RescanRepoStatus"], None]
 
 def rescan_project(
     *,
-    tenant_id: str,
     project_id: str,
     store: Store,
     timeout_s: int = 60,
     on_progress: Optional[ProgressCallback] = None,
     incremental_snapshots: bool = True,
 ) -> RescanResult:
-    """Clone + scan every repo attached to ``project_id`` and merge the result into the tenant's latest graph snapshot."""
-    repos = store.repos.list_for_project(tenant_id, project_id)
+    """Clone + scan every repo attached to ``project_id`` and merge the result into the latest graph snapshot."""
+    repos = store.repos.list_for_project(project_id)
     if not repos:
         return RescanResult(
             snapshot_version=None, nodes=0, edges=0, per_repo=[],
         )
 
-    # ``provider → Integration``.
-    integrations_by_provider = {row.provider: row for row in store.integrations.list(tenant_id)}
+    integrations_by_provider = {row.provider: row for row in store.integrations.list()}
     stream_name = project_stream(project_id)
-    prev_meta = store.snapshots.latest(tenant_id, stream=stream_name, legacy_fallback=False)
+    prev_meta = store.snapshots.latest(stream=stream_name, legacy_fallback=False)
 
     composite = Graph()
     per_repo: List[RescanRepoStatus] = []
-    # Track the most recent incremental snapshot's metadata so the
-    # final RescanResult can expose it without a separate query.
     latest_meta: Optional[GraphSnapshotMeta] = None
 
     for repo in repos:
@@ -102,60 +98,52 @@ def rescan_project(
         )
         per_repo.append(status)
 
-        # Incremental snapshot: write immediately after a successful merge so the DB reflects "first N repos landed".
         if status.status == "ok" and incremental_snapshots:
             try:
                 latest_meta = _snapshot_composite(
-                    composite, store, tenant_id, project_stream(project_id),
+                    composite, store, project_stream(project_id),
                 )
                 status.snapshot_version = latest_meta.version
                 _mark_repos_scanned(store, [status], latest_meta.version)
             except Exception:   # pragma: no cover — defensive
-                # Snapshot write failed (disk full, DB offline).
                 log.exception(
                     "incremental snapshot failed for repo %s",
                     status.repo_id,
                 )
 
-        # Progress callback — isolated so a user-code bug can't
-        # abort the scan.  ``pragma: no cover`` because the
-        # happy-path tests always supply well-behaved callbacks.
         if on_progress is not None:
             try:
                 on_progress(status)
             except Exception:   # pragma: no cover — defensive
                 log.exception("on_progress callback raised")
 
-    # Nothing successfully scanned → no snapshot to upload. Return
-    # the per-repo diagnostics so the UI can show "N/N failed".
     nodes_added = sum(s.nodes_added for s in per_repo if s.status == "ok")
     if nodes_added == 0:
         return RescanResult(
             snapshot_version=None, nodes=0, edges=0, per_repo=per_repo,
         )
 
-    # Batch mode: do the one atomic write now.
     if latest_meta is None:
         latest_meta = _snapshot_composite(
-            composite, store, tenant_id, project_stream(project_id))
+            composite, store, project_stream(project_id))
         _mark_repos_scanned(store, per_repo, latest_meta.version)
 
     from evariste.services.test_database import refresh_after_scan
-    refresh_after_scan(store, tenant_id, project_id, composite)
+    refresh_after_scan(store, project_id, composite)
 
     try:
-        open_ep = store.episodes.latest_open(tenant_id, stream_name)
+        open_ep = store.episodes.latest_open(stream_name)
         base_ver = (
             open_ep.start_snapshot if open_ep and open_ep.start_snapshot
             else (prev_meta.version if prev_meta else None)
         )
         if open_ep is not None and base_ver and base_ver != latest_meta.version:
-            old_g = store.snapshots.load_graph(tenant_id, base_ver)
+            old_g = store.snapshots.load_graph(base_ver)
             if old_g is not None:
                 from evariste.agent.episodes import close_open_episode
                 close_open_episode(
                     old_g, composite,
-                    tenant_id=tenant_id, stream=stream_name,
+                    stream=stream_name,
                     new_version=latest_meta.version, store=store,
                 )
     except Exception:
@@ -226,7 +214,7 @@ def graft_checkout(
 
 
 def _snapshot_composite(
-    composite: Graph, store: Store, tenant_id: str,
+    composite: Graph, store: Store,
     stream: Optional[str] = None,
 ) -> GraphSnapshotMeta:
     """Serialize + hash + upload the composite graph as one snapshot."""
@@ -236,9 +224,9 @@ def _snapshot_composite(
     if composite.sources:
         payload["sources"] = composite.sources
     version = _hash_payload(payload)
-    meta = store.snapshots.put(tenant_id, version, payload, stream=stream)
+    meta = store.snapshots.put(version, payload, stream=stream)
     notify_snapshot(
-        tenant_id, version,
+        version,
         nodes=meta.nodes, edges=meta.edges, stream=stream,
     )
     return meta

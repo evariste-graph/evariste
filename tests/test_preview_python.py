@@ -91,7 +91,7 @@ def test_src_package_fastapi_app_and_api_prefix_strip(tmp_path: Path) -> None:
         cmd=[],
         routes=["POST /auth/login", "GET /assets"],
     )
-    session = PreviewSession(tenant_id="t", project_id="p", public_base="/live/", services=[svc])
+    session = PreviewSession(project_id="p", public_base="/live/", services=[svc])
     assert pick_backend(session, 0, "/api/auth/login") is svc
     assert resolve_backend(session, 0, "/api/auth/login") == (svc, "/auth/login")
 

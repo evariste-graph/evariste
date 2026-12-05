@@ -104,16 +104,15 @@ def _repo_names(session: Any) -> List[str]:
     return [r.name for r in getattr(session, "repos", []) or []]
 
 
-def _shell(store: Any, tenant_id: str, project_id: str, session: Any, args: Dict[str, Any]) -> Dict[str, Any]:
+def _shell(store: Any, project_id: str, session: Any, args: Dict[str, Any]) -> Dict[str, Any]:
     if session is None:
         return {"error": "No checkout this turn."}
     from evariste.services import runtimes as rt
     repo = (args.get("repo") or "").strip() or None
     cwd = dbs._repo_path(session, repo) if repo else Path(session.root)
-    env = dbs.shell_env(store, tenant_id, project_id, _repo_names(session), repo)
+    env = dbs.shell_env(store, project_id, _repo_names(session), repo)
     command = str(args.get("command") or "")
     roots = [cwd]
-    # Same versioned SDKs as Live / db_migrate — ensure whatever the command needs.
     wanted: List[str] = []
     if re.search(r"\bdotnet(-ef)?\b", command):
         wanted.append("dotnet")
@@ -125,7 +124,7 @@ def _shell(store: Any, tenant_id: str, project_id: str, session: Any, args: Dict
         wanted.append("flutter")
     for lang in wanted:
         try:
-            _, sdk_env = rt.ensure_for_project(store, tenant_id, project_id, lang, roots)
+            _, sdk_env = rt.ensure_for_project(store, project_id, lang, roots)
             env = rt.merge_env(env, sdk_env)
         except (RuntimeError, ValueError) as exc:
             return {"error": str(exc)}
@@ -142,8 +141,8 @@ def _shell(store: Any, tenant_id: str, project_id: str, session: Any, args: Dict
             "truncated": len(out) > SHELL_OUTPUT}
 
 
-def project_tool_runner(store: Any, tenant_id: str, project_id: str, session: Any,
-                        user_id: Optional[str], read_only: bool = False,
+def project_tool_runner(store: Any, project_id: str, session: Any,
+                        read_only: bool = False,
                         ) -> Callable[[str, Dict[str, Any]], Optional[str]]:
     """``run(name, args)`` → JSON text, or None when ``name`` is not a project tool."""
 
@@ -156,31 +155,30 @@ def project_tool_runner(store: Any, tenant_id: str, project_id: str, session: An
                 out: Any = {"error": "read-only mode: no database changes or commands this turn"}
             elif name == "db_list":
                 out = {"databases": [
-                    dbs.describe(d, store, tenant_id, project_id)
-                    for d in store.databases.list(tenant_id, project_id)
+                    dbs.describe(d, store, project_id)
+                    for d in store.databases.list(project_id)
                 ]}
                 if not out["databases"]:
                     out["hint"] = ("No database is set up yet. The user describes instances in "
                                    "Environment → Database (Secrets connection strings are imported on Save).")
             elif name == "db_query":
-                out = dbs.run_sql(store, tenant_id, project_id, args.get("database", ""),
+                out = dbs.run_sql(store, project_id, args.get("database", ""),
                                   args.get("sql", ""), write=False)
             elif name == "db_execute":
-                out = dbs.run_sql(store, tenant_id, project_id, args.get("database", ""),
-                                  args.get("sql", ""), write=True, reason=args.get("reason", ""),
-                                  requested_by=user_id)
+                out = dbs.run_sql(store, project_id, args.get("database", ""),
+                                  args.get("sql", ""), write=True, reason=args.get("reason", ""))
             elif name == "db_migrate":
-                out = dbs.migrate(store, tenant_id, project_id, session, repo=args.get("repo", ""),
+                out = dbs.migrate(store, project_id, session, repo=args.get("repo", ""),
                                   ref=args.get("database", ""), context=args.get("context", ""),
-                                  reason=args.get("reason", ""), requested_by=user_id)
+                                  reason=args.get("reason", ""))
             elif name == "env_list":
-                out = _env_list(store, tenant_id, project_id, reveal=bool(args.get("reveal")))
+                out = _env_list(store, project_id, reveal=bool(args.get("reveal")))
             elif name == "env_set":
-                out = _env_set(store, tenant_id, project_id, args)
+                out = _env_set(store, project_id, args)
             elif name == "env_unset":
-                out = _env_unset(store, tenant_id, project_id, args.get("name", ""))
+                out = _env_unset(store, project_id, args.get("name", ""))
             else:
-                out = _shell(store, tenant_id, project_id, session, args)
+                out = _shell(store, project_id, session, args)
         except dbs.DatabaseError as exc:
             out = {"error": str(exc)}
         except Exception as exc:
@@ -191,27 +189,27 @@ def project_tool_runner(store: Any, tenant_id: str, project_id: str, session: An
     return run
 
 
-def _reapply_live(store: Any, tenant_id: str, project_id: str) -> bool:
+def _reapply_live(store: Any, project_id: str) -> bool:
     from evariste.services import preview_recipes as pr
     from evariste.services.preview import current as preview_current, reapply_env
     from evariste.services.test_database import preview_env
 
-    if preview_current(tenant_id, project_id) is None:
+    if preview_current(project_id) is None:
         return False
-    recipes = pr.load_all(store, tenant_id, project_id)
+    recipes = pr.load_all(store, project_id)
     return reapply_env(
-        tenant_id, project_id, preview_env(store, tenant_id, project_id),
+        project_id, preview_env(store, project_id),
         recipes=recipes,
     ) > 0
 
 
-def _env_list(store: Any, tenant_id: str, project_id: str, *, reveal: bool) -> Dict[str, Any]:
+def _env_list(store: Any, project_id: str, *, reveal: bool) -> Dict[str, Any]:
     from evariste.services.environment import build_view, reveal_project_vars
     from evariste.services.test_database import custom_env
 
-    view = build_view(store, tenant_id, project_id)
-    sealed = custom_env(store, tenant_id, project_id)
-    values = reveal_project_vars(store, tenant_id, project_id) if reveal else {}
+    view = build_view(store, project_id)
+    sealed = custom_env(store, project_id)
+    values = reveal_project_vars(store, project_id) if reveal else {}
     vars_out: List[Dict[str, Any]] = []
     for app in view.get("apps") or []:
         service = str(app.get("repo") or "").split("/")[-1]
@@ -232,7 +230,7 @@ def _env_list(store: Any, tenant_id: str, project_id: str, *, reveal: bool) -> D
     return {"vars": vars_out, "count": len(vars_out)}
 
 
-def _env_set(store: Any, tenant_id: str, project_id: str, args: Dict[str, Any]) -> Dict[str, Any]:
+def _env_set(store: Any, project_id: str, args: Dict[str, Any]) -> Dict[str, Any]:
     from evariste.services.environment import put_vars
     from evariste.services.test_database import UnsafeValue
 
@@ -244,29 +242,29 @@ def _env_set(store: Any, tenant_id: str, project_id: str, args: Dict[str, Any]) 
     if old and not _ENV_KEY.match(old):
         return {"error": "rename_from must be a valid variable name"}
     try:
-        put_vars(store, tenant_id, project_id, set_vars={name: value},
+        put_vars(store, project_id, set_vars={name: value},
                  unset=[old] if old and old != name else None)
     except UnsafeValue as exc:
         return {"error": str(exc)}
     out: Dict[str, Any] = {
         "ok": True, "name": name,
-        "preview_restarted": _reapply_live(store, tenant_id, project_id),
+        "preview_restarted": _reapply_live(store, project_id),
     }
     if old and old != name:
         out["renamed_from"] = old
     return out
 
 
-def _env_unset(store: Any, tenant_id: str, project_id: str, name: str) -> Dict[str, Any]:
+def _env_unset(store: Any, project_id: str, name: str) -> Dict[str, Any]:
     from evariste.services.environment import put_vars
 
     key = str(name or "").strip()
     if not _ENV_KEY.match(key):
         return {"error": "name must be letters, digits and underscores"}
-    put_vars(store, tenant_id, project_id, unset=[key])
+    put_vars(store, project_id, unset=[key])
     return {
         "ok": True, "unset": key,
-        "preview_restarted": _reapply_live(store, tenant_id, project_id),
+        "preview_restarted": _reapply_live(store, project_id),
     }
 
 

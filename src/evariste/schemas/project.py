@@ -3,9 +3,11 @@ from __future__ import annotations
 
 from typing import Any, Dict, List, Literal, Optional
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
-from evariste.schemas.account import ReadModel
+
+class ReadModel(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
 
 
 class RepoCreate(BaseModel):

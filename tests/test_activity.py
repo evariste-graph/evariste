@@ -37,12 +37,12 @@ def test_publish_reaches_subscriber() -> None:
 
     async def _run() -> None:
         bus.bind_loop(asyncio.get_running_loop())
-        queue = bus.subscribe("tenant", "project")
-        bus.publish("tenant", "project", {"type": "edit", "path": "a.py"})
+        queue = bus.subscribe("project")
+        bus.publish("project", {"type": "edit", "path": "a.py"})
         event = await asyncio.wait_for(queue.get(), timeout=1)
         assert event["path"] == "a.py"
-        bus.unsubscribe("tenant", "project", queue)
-        bus.publish("tenant", "project", {"type": "edit", "path": "b.py"})
+        bus.unsubscribe("project", queue)
+        bus.publish("project", {"type": "edit", "path": "b.py"})
         assert queue.empty()
 
     asyncio.run(_run())

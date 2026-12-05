@@ -26,8 +26,8 @@ def workspace_root() -> Path:
     return Path.home() / ".evariste" / "workspaces"
 
 
-def project_dir(tenant_id: str, project_id: str) -> Path:
-    return workspace_root() / tenant_id / project_id
+def project_dir(project_id: str) -> Path:
+    return workspace_root() / project_id
 
 
 BRANCH_PREFIX = "evariste/"
@@ -68,40 +68,36 @@ class RepoBranches:
     remote: List[str] = field(default_factory=list)
 
 
-_WORKSPACE_LOCKS: Dict[Tuple[str, str], threading.Lock] = {}
+_WORKSPACE_LOCKS: Dict[str, threading.Lock] = {}
 _WORKSPACE_LOCKS_GUARD = threading.Lock()
-_CLONE_FAIL_UNTIL: Dict[Tuple[str, str, str], float] = {}
+_CLONE_FAIL_UNTIL: Dict[Tuple[str, str], float] = {}
 _CLONE_FAIL_TTL_S = 30.0
 
 
-def clear_clone_failures(tenant_id: str, project_id: str) -> None:
-    prefix = (tenant_id, project_id)
-    for k in [k for k in list(_CLONE_FAIL_UNTIL) if k[:2] == prefix]:
+def clear_clone_failures(project_id: str) -> None:
+    for k in [k for k in list(_CLONE_FAIL_UNTIL) if k[0] == project_id]:
         _CLONE_FAIL_UNTIL.pop(k, None)
 
 
-def _project_lock(tenant_id: str, project_id: str) -> threading.Lock:
-    key = (tenant_id, project_id)
+def _project_lock(project_id: str) -> threading.Lock:
     with _WORKSPACE_LOCKS_GUARD:
-        lock = _WORKSPACE_LOCKS.get(key)
+        lock = _WORKSPACE_LOCKS.get(project_id)
         if lock is None:
             lock = threading.Lock()
-            _WORKSPACE_LOCKS[key] = lock
+            _WORKSPACE_LOCKS[project_id] = lock
         return lock
 
 
 def ensure_workspace(
     *,
-    tenant_id: str,
     project_id: str,
     store: Store,
     branch: Optional[str] = None,
     repo_branches: Optional[Dict[str, str]] = None,
 ) -> Optional[ApplySession]:
     """Clone missing repos and reuse existing ones."""
-    with _project_lock(tenant_id, project_id):
+    with _project_lock(project_id):
         return _ensure_workspace_locked(
-            tenant_id=tenant_id,
             project_id=project_id,
             store=store,
             branch=branch,
@@ -111,7 +107,6 @@ def ensure_workspace(
 
 def _ensure_workspace_locked(
     *,
-    tenant_id: str,
     project_id: str,
     store: Store,
     branch: Optional[str] = None,
@@ -120,10 +115,10 @@ def _ensure_workspace_locked(
     chosen = {k.lower(): v for k, v in (repo_branches or {}).items()}
     from evariste.services.scanning import _CLONE_URL_BUILDERS, _git_shallow_clone, _redact
 
-    repos = store.repos.list_for_project(tenant_id, project_id)
+    repos = store.repos.list_for_project(project_id)
     if not repos:
         return None
-    parent = project_dir(tenant_id, project_id)
+    parent = project_dir(project_id)
 
     # Local-disk repositories (`provider == "local"`): point directly at the
     # on-disk directory without any remote OAuth or shallow clone.
@@ -151,7 +146,6 @@ def _ensure_workspace_locked(
                 repos=local_apply,
                 parent=parent,
                 persistent=True,
-                tenant_id=tenant_id,
                 project_id=project_id,
             )
     # Fast path: when every repo is already cloned on disk and no branch
@@ -181,10 +175,9 @@ def _ensure_workspace_locked(
                 repos=fast,
                 parent=parent,
                 persistent=True,
-                tenant_id=tenant_id,
                 project_id=project_id,
             )
-    integrations = {row.provider: row for row in store.integrations.list(tenant_id)}
+    integrations = {row.provider: row for row in store.integrations.list()}
     parent.mkdir(parents=True, exist_ok=True)
     cloned: List[ApplyRepo] = []
     now = time.monotonic()
@@ -198,7 +191,7 @@ def _ensure_workspace_locked(
         dest_name = repo.name.replace("/", "__")
         dest = parent / dest_name
         url = builder(repo.name, integration.access_token)
-        fail_key = (tenant_id, project_id, repo.name)
+        fail_key = (project_id, repo.name)
         try:
             if (dest / ".git").is_dir():
                 _set_origin(dest, url)
@@ -237,7 +230,6 @@ def _ensure_workspace_locked(
         repos=cloned,
         parent=parent,
         persistent=True,
-        tenant_id=tenant_id,
         project_id=project_id,
     )
 
@@ -373,9 +365,8 @@ def commit_session(
             continue
         sha = _git_ok(repo.path, ["rev-parse", "HEAD"]).strip()
         rows.append({"repo": repo.name, "sha": sha, "message": text})
-        if store is not None and session.tenant_id and session.project_id:
+        if store is not None and session.project_id:
             store.revisions.put(
-                session.tenant_id,
                 session.project_id,
                 repo.name,
                 sha,
@@ -487,7 +478,6 @@ def _push_refusal(said: str) -> Optional[str]:
 def rescan_workspace(
     session: ApplySession,
     store: Store,
-    tenant_id: str,
     before=None,
     *,
     changed_files: Optional[Dict[str, List[str]]] = None,
@@ -499,7 +489,6 @@ def rescan_workspace(
     from evariste.services.views import labels, paths
 
     read = paths(session, "graph")
-    # Use incremental file scan only for repos whose graph view reads the live checkout.
     by_repo: Optional[Dict[str, List[str]]] = None
     if changed_files is not None and before is not None:
         checkout_paths = {r.name: r.path for r in session.repos}
@@ -508,7 +497,7 @@ def rescan_workspace(
     after = graft_checkout(before, [(name, str(path)) for name, path in read],
                            changed_files=by_repo)
     stream = project_stream(session.project_id) if session.project_id else None
-    meta = _snapshot_composite(after, store, tenant_id, stream)
+    meta = _snapshot_composite(after, store, stream)
     if session.persistent:
         record_sources(session.parent, getattr(meta, "version", None), read,
                        labels=labels(session, "graph"))

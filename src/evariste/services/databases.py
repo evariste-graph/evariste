@@ -96,12 +96,12 @@ def parts(value: str, engine: Optional[str] = None) -> Dict[str, Any]:
 
 
 def describe(row: Dict[str, Any], store: Any = None,
-             tenant_id: str = "", project_id: str = "") -> Dict[str, Any]:
+             project_id: str = "") -> Dict[str, Any]:
     """What the panel and the model see: never a password."""
     url = url_of(row)
-    if not (url or "").strip() and store is not None and tenant_id and project_id:
+    if not (url or "").strip() and store is not None and project_id:
         try:
-            url, row = ensure_url(store, tenant_id, project_id, row)
+            url, row = ensure_url(store, project_id, row)
         except DatabaseError:
             url = ""
     try:
@@ -135,12 +135,12 @@ def _secret_candidates(row: Dict[str, Any]) -> List[str]:
     return out
 
 
-def _url_from_secrets(store: Any, tenant_id: str, project_id: str, row: Dict[str, Any]) -> str:
+def _url_from_secrets(store: Any, project_id: str, row: Dict[str, Any]) -> str:
     """Plain connection string from Secrets, if that seal is still readable."""
     from evariste.services.data_environment import is_db_key, parse_connection
     from evariste.services.environment import reveal_project_vars
 
-    values = reveal_project_vars(store, tenant_id, project_id)
+    values = reveal_project_vars(store, project_id)
     for key in _secret_candidates(row):
         raw = (values.get(key) or "").strip()
         if raw and parse_connection(raw) is not None:
@@ -179,14 +179,14 @@ def _same_db_target(a: str, b: str) -> bool:
     return bool(host_a and host_a == host_b)
 
 
-def ensure_url(store: Any, tenant_id: str, project_id: str,
+def ensure_url(store: Any, project_id: str,
                row: Dict[str, Any]) -> Tuple[str, Dict[str, Any]]:
     """Connection URL for ``row``."""
-    secret = (_url_from_secrets(store, tenant_id, project_id, row) or "").strip()
+    secret = (_url_from_secrets(store, project_id, row) or "").strip()
     named = (url_of(row) or "").strip()
     if secret and (not named or _same_db_target(secret, named)) and secret != named:
         fresh = store.databases.put(
-            tenant_id, project_id, row["id"], url_sealed=seal({"url": secret}),
+            project_id, row["id"], url_sealed=seal({"url": secret}),
         )
         log.info(
             "synced database %s from Secrets (%s)",
@@ -203,25 +203,25 @@ def ensure_url(store: Any, tenant_id: str, project_id: str,
         "Paste ConnectionStrings__… in Environment → Secrets, then retry."
     )
 
-def resync_bound_secrets(store: Any, tenant_id: str, project_id: str,
+def resync_bound_secrets(store: Any, project_id: str,
                          changed: Dict[str, str]) -> int:
     """When Secrets get a new connection string, refresh bound named databases."""
-    return sync_secret_mapping(store, tenant_id, project_id, changed=changed)
+    return sync_secret_mapping(store, project_id, changed=changed)
 
 
-def sync_secret_mapping(store: Any, tenant_id: str, project_id: str,
+def sync_secret_mapping(store: Any, project_id: str,
                         changed: Optional[Dict[str, str]] = None) -> int:
     """Keep Secrets connection strings ↔ named DBs as one mapping."""
     from evariste.services.data_environment import is_db_key, parse_connection
     from evariste.services.environment import reveal_project_vars
 
-    values = dict(reveal_project_vars(store, tenant_id, project_id) or {})
+    values = dict(reveal_project_vars(store, project_id) or {})
     if changed:
         values.update({k: v for k, v in changed.items() if (v or "").strip()})
 
     n = 0
     bound_vars: set[str] = set()
-    for row in store.databases.list(tenant_id, project_id):
+    for row in store.databases.list(project_id):
         candidates = _secret_candidates(row)
         for key in candidates:
             bound_vars.add(key)
@@ -232,16 +232,15 @@ def sync_secret_mapping(store: Any, tenant_id: str, project_id: str,
                 picked = raw
                 break
         if not picked:
-            picked = (_url_from_secrets(store, tenant_id, project_id, row) or "").strip()
+            picked = (_url_from_secrets(store, project_id, row) or "").strip()
         if not picked:
             continue
         named = (url_of(row) or "").strip()
         if named == picked:
             continue
-        # Only overwrite when the seal is dead or it's the same host+catalog.
         if named and not _same_db_target(picked, named):
             continue
-        store.databases.put(tenant_id, project_id, row["id"], url_sealed=seal({"url": picked}))
+        store.databases.put(project_id, row["id"], url_sealed=seal({"url": picked}))
         n += 1
 
     for key, raw in values.items():
@@ -250,18 +249,17 @@ def sync_secret_mapping(store: Any, tenant_id: str, project_id: str,
         text = (raw or "").strip()
         if not text or parse_connection(text) is None:
             continue
-        # Already mapped by binding on another pass?
-        if any(key in _secret_candidates(d) for d in store.databases.list(tenant_id, project_id)):
+        if any(key in _secret_candidates(d) for d in store.databases.list(project_id)):
             continue
         try:
-            import_from_secret(store, tenant_id, project_id, var=key)
+            import_from_secret(store, project_id, var=key)
             n += 1
         except DatabaseError:
             log.debug("auto-import %s as named DB skipped", key, exc_info=True)
     return n
 
 
-def _push_url_to_secrets(store: Any, tenant_id: str, project_id: str,
+def _push_url_to_secrets(store: Any, project_id: str,
                          bindings: List[Dict[str, str]], url: str, *,
                          kind: str = "production") -> None:
     """Write the named-DB URL back into each bound Secret (same mapping)."""
@@ -271,7 +269,7 @@ def _push_url_to_secrets(store: Any, tenant_id: str, project_id: str,
         check_custom, custom_env, save_custom, with_dotnet_aliases,
     )
 
-    env = dict(custom_env(store, tenant_id, project_id) or {})
+    env = dict(custom_env(store, project_id) or {})
     dirty = False
     for b in bindings:
         var = str(b.get("var") or "").strip()
@@ -282,14 +280,14 @@ def _push_url_to_secrets(store: Any, tenant_id: str, project_id: str,
         env[var] = url
         dirty = True
     if dirty:
-        save_custom(store, tenant_id, project_id, with_dotnet_aliases(check_custom(env)))
+        save_custom(store, project_id, with_dotnet_aliases(check_custom(env)))
 
 
 def _parts_of(row: Dict[str, Any], store: Any = None,
-              tenant_id: str = "", project_id: str = "") -> Dict[str, Any]:
+              project_id: str = "") -> Dict[str, Any]:
     """Parsed connection for ``row``, or a clear error when the seal is dead / host missing."""
-    if store is not None and tenant_id and project_id:
-        url, _row = ensure_url(store, tenant_id, project_id, row)
+    if store is not None and project_id:
+        url, _row = ensure_url(store, project_id, row)
         row = _row
     else:
         url = (url_of(row) or "").strip()
@@ -311,11 +309,11 @@ def _parts_of(row: Dict[str, Any], store: Any = None,
 
 # --------------------------------------------------------------------------- saving
 
-def _guard_target(p: Dict[str, Any], tenant_id: str, project_id: str) -> None:
+def _guard_target(p: Dict[str, Any], project_id: str) -> None:
     """Never this server's own database, never an address inside the host."""
     from evariste.services.repo_workspace import project_dir
     if p["engine"] == "sqlite":
-        root = project_dir(tenant_id, project_id).resolve()
+        root = project_dir(project_id).resolve()
         try:
             Path(p["path"]).resolve().relative_to(root)
         except ValueError:
@@ -339,7 +337,7 @@ def _guard_target(p: Dict[str, Any], tenant_id: str, project_id: str) -> None:
             raise DatabaseError(f"{host} is an internal address; give the database's public host.")
 
 
-def save(store: Any, tenant_id: str, project_id: str, *, name: str, url: Optional[str],
+def save(store: Any, project_id: str, *, name: str, url: Optional[str],
          engine: Optional[str] = None, kind: str = "test", policy: Optional[str] = None,
          bindings: Optional[List[Dict[str, str]]] = None, notes: str = "",
          database_id: Optional[str] = None) -> Dict[str, Any]:
@@ -353,10 +351,10 @@ def save(store: Any, tenant_id: str, project_id: str, *, name: str, url: Optiona
         raise DatabaseError(f"policy is one of {', '.join(POLICIES)}.")
     if kind == "production" and policy == "open":
         raise DatabaseError("A production database cannot run writes unasked; use approve or read.")
-    other = store.databases.get(tenant_id, project_id, name)
+    other = store.databases.get(project_id, name)
     if other is not None and other["id"] != database_id:
         raise DatabaseError(f"A database named {name} exists already.")
-    current = store.databases.get(tenant_id, project_id, database_id) if database_id else None
+    current = store.databases.get(project_id, database_id) if database_id else None
     if current is None and not url:
         raise DatabaseError("Paste the connection string.")
     raw = url.strip() if url else url_of(current)
@@ -366,18 +364,17 @@ def save(store: Any, tenant_id: str, project_id: str, *, name: str, url: Optiona
     server_values = {v for v in os.environ.values() if len(v) >= 8}
     if raw in server_values:
         raise DatabaseError("That is a value this server itself uses.")
-    _guard_target(parts(raw, engine), tenant_id, project_id)
+    _guard_target(parts(raw, engine), project_id)
     clean_bindings = []
     for b in bindings if bindings is not None else (current or {}).get("bindings", []):
         service, var = str(b.get("service") or "").strip(), str(b.get("var") or "").strip()
         if service and _ENV_NAME.match(var):
             clean_bindings.append({"service": service, "var": var})
-    row = store.databases.put(tenant_id, project_id, database_id, name=name, engine=engine,
+    row = store.databases.put(project_id, database_id, name=name, engine=engine,
                               kind=kind, policy=policy, url_sealed=seal({"url": raw}),
                               bindings=clean_bindings, notes=notes.strip()[:2000])
-    # Same mapping both ways: production named DB URL ↔ bound Secrets var.
     try:
-        _push_url_to_secrets(store, tenant_id, project_id, clean_bindings, raw, kind=kind)
+        _push_url_to_secrets(store, project_id, clean_bindings, raw, kind=kind)
     except Exception:
         log.debug("push named DB url to Secrets failed", exc_info=True)
     return row
@@ -415,16 +412,16 @@ def retarget_url(url: str, catalog: str) -> str:
     return url.rstrip(";") + f";Database={catalog}"
 
 
-def discover_from_secrets(store: Any, tenant_id: str, project_id: str) -> List[Dict[str, Any]]:
+def discover_from_secrets(store: Any, project_id: str) -> List[Dict[str, Any]]:
     """Connection strings already in Secrets — the panel imports these instead of a blank paste."""
     from evariste.services.data_environment import guess_kind, is_db_key, parse_connection
     from evariste.services.environment import build_view, reveal_project_vars
 
-    view = build_view(store, tenant_id, project_id)
-    values = reveal_project_vars(store, tenant_id, project_id)
-    listed = store.databases.list(tenant_id, project_id)
-    existing = {describe(d, store, tenant_id, project_id)["database"].lower() for d in listed
-                if describe(d, store, tenant_id, project_id).get("database")}
+    view = build_view(store, project_id)
+    values = reveal_project_vars(store, project_id)
+    listed = store.databases.list(project_id)
+    existing = {describe(d, store, project_id)["database"].lower() for d in listed
+                if describe(d, store, project_id).get("database")}
     existing_vars = {b.get("var") for d in listed for b in (d.get("bindings") or [])}
     out: List[Dict[str, Any]] = []
     seen: set[str] = set()
@@ -453,7 +450,7 @@ def discover_from_secrets(store: Any, tenant_id: str, project_id: str) -> List[D
     return out
 
 
-def import_from_secret(store: Any, tenant_id: str, project_id: str, *, var: str,
+def import_from_secret(store: Any, project_id: str, *, var: str,
                        name: Optional[str] = None, kind: Optional[str] = None,
                        notes: str = "") -> Dict[str, Any]:
     """Seal a Secrets connection string as a named database the chat can use."""
@@ -463,7 +460,7 @@ def import_from_secret(store: Any, tenant_id: str, project_id: str, *, var: str,
     key = (var or "").strip()
     if not is_db_key(key):
         raise DatabaseError(f"{key} does not look like a database variable.")
-    values = reveal_project_vars(store, tenant_id, project_id)
+    values = reveal_project_vars(store, project_id)
     raw = values.get(key, "")
     if not raw:
         raise DatabaseError(f"No sealed value for {key}. Set it in Secrets first.")
@@ -475,25 +472,24 @@ def import_from_secret(store: Any, tenant_id: str, project_id: str, *, var: str,
     if kind == "local":
         kind = "test"
     chat_name = (name or _slug_name(conn.get("database") or "", key)).strip().lower()
-    # Bind the discovering service when we can name it from the scan.
     bindings: List[Dict[str, str]] = []
-    for item in discover_from_secrets(store, tenant_id, project_id):
+    for item in discover_from_secrets(store, project_id):
         if item["var"] == key and item.get("service"):
             bindings = [{"service": item["service"], "var": key}]
             break
-    return save(store, tenant_id, project_id, name=chat_name, url=raw,
+    return save(store, project_id, name=chat_name, url=raw,
                 engine=conn.get("engine") if conn.get("engine") in ENGINES else None,
                 kind=kind, bindings=bindings, notes=notes or f"Imported from Secrets · {key}")
 
 
-def list_catalogs(store: Any, tenant_id: str, project_id: str, database_id: str) -> Dict[str, Any]:
+def list_catalogs(store: Any, project_id: str, database_id: str) -> Dict[str, Any]:
     """List database names on the same SQL host (credentials from the sealed connection)."""
-    row = store.databases.get(tenant_id, project_id, database_id)
+    row = store.databases.get(project_id, database_id)
     if row is None:
         raise DatabaseError("database not found")
     if row["engine"] == "sqlite":
         raise DatabaseError("SQLite has no server catalogs to list.")
-    p = _parts_of(row, store, tenant_id, project_id)
+    p = _parts_of(row, store, project_id)
     names: List[str] = []
     conn = _connect(p, read_only=True)
     try:
@@ -524,16 +520,16 @@ def list_catalogs(store: Any, tenant_id: str, project_id: str, database_id: str)
     return {"host": p.get("host") or "", "engine": row["engine"], "databases": names}
 
 
-def import_catalog(store: Any, tenant_id: str, project_id: str, database_id: str, *,
+def import_catalog(store: Any, project_id: str, database_id: str, *,
                    catalog: str, name: str, kind: str = "test", notes: str = "",
                    bindings: Optional[List[Dict[str, str]]] = None) -> Dict[str, Any]:
     """Clone a sealed connection onto another catalog on the same host."""
-    row = store.databases.get(tenant_id, project_id, database_id)
+    row = store.databases.get(project_id, database_id)
     if row is None:
         raise DatabaseError("database not found")
-    base, row = ensure_url(store, tenant_id, project_id, row)
+    base, row = ensure_url(store, project_id, row)
     url = retarget_url(base, catalog)
-    return save(store, tenant_id, project_id, name=name, url=url, engine=row["engine"],
+    return save(store, project_id, name=name, url=url, engine=row["engine"],
                 kind=kind, bindings=bindings if bindings is not None else [],
                 notes=notes or f"Same host as {row['name']} · {catalog}")
 
@@ -699,36 +695,36 @@ def _execute(p: Dict[str, Any], sql: str, *, write: bool) -> Dict[str, Any]:
             "committed": write}
 
 
-def _publish(tenant_id: str, project_id: str, approval: Dict[str, Any]) -> None:
+def _publish(project_id: str, approval: Dict[str, Any]) -> None:
     from evariste.services.activity import BUS
-    BUS.publish(tenant_id, project_id, {"type": "db_approval", "approval": approval})
+    BUS.publish(project_id, {"type": "db_approval", "approval": approval})
 
 
-def _database(store: Any, tenant_id: str, project_id: str, ref: str) -> Dict[str, Any]:
-    row = store.databases.get(tenant_id, project_id, (ref or "").strip().lower()) \
-        or store.databases.get(tenant_id, project_id, ref or "")
+def _database(store: Any, project_id: str, ref: str) -> Dict[str, Any]:
+    row = store.databases.get(project_id, (ref or "").strip().lower()) \
+        or store.databases.get(project_id, ref or "")
     if row is None:
-        names = [d["name"] for d in store.databases.list(tenant_id, project_id)]
+        names = [d["name"] for d in store.databases.list(project_id)]
         raise DatabaseError(f"No database {ref!r}. This project has: {', '.join(names) or 'none yet'}.")
     return row
 
 
-def _request(store: Any, tenant_id: str, project_id: str, db: Dict[str, Any], *, action: str,
+def _request(store: Any, project_id: str, db: Dict[str, Any], *, action: str,
              payload: Dict[str, Any], reason: str, requested_by: Optional[str]) -> Dict[str, Any]:
-    approval = store.db_approvals.create(tenant_id, project_id, database_id=db["id"], action=action,
+    approval = store.db_approvals.create(project_id, database_id=db["id"], action=action,
                                          payload=payload, reason=reason, requested_by=requested_by)
-    _publish(tenant_id, project_id, approval_view(store, tenant_id, project_id, approval))
+    _publish(project_id, approval_view(store, project_id, approval))
     return {"status": "approval_required", "approval_id": approval["id"], "database": db["name"],
             "message": (f"{db['name']} is a {db['kind']} database: this waits for the user to "
                         "click Approve in the chat. Tell them what it does and stop; do not retry "
                         "it another way.")}
 
 
-def run_sql(store: Any, tenant_id: str, project_id: str, ref: str, sql: str, *,
+def run_sql(store: Any, project_id: str, ref: str, sql: str, *,
             write: bool = False, reason: str = "", requested_by: Optional[str] = None,
             person_confirmed: bool = False) -> Dict[str, Any]:
     """A read runs anywhere (rolled back)."""
-    db = _database(store, tenant_id, project_id, ref)
+    db = _database(store, project_id, ref)
     sql = (sql or "").strip()
     if not sql:
         raise DatabaseError("No SQL given.")
@@ -737,13 +733,13 @@ def run_sql(store: Any, tenant_id: str, project_id: str, ref: str, sql: str, *,
     reading = is_read(sql, db["engine"])
     if not write and not reading:
         raise DatabaseError("That SQL changes data or schema. Use db_execute for it.")
-    p = _parts_of(db, store, tenant_id, project_id)
+    p = _parts_of(db, store, project_id)
     if reading:
         return {"database": db["name"], **_execute(p, sql, write=False)}
     if db["policy"] == "read":
         raise DatabaseError(f"{db['name']} is read-only for Évariste; writes are refused.")
     if db["policy"] == "approve" and not person_confirmed:
-        return _request(store, tenant_id, project_id, db, action="sql", payload={"sql": sql},
+        return _request(store, project_id, db, action="sql", payload={"sql": sql},
                         reason=reason, requested_by=requested_by)
     return {"database": db["name"], **_execute(p, sql, write=True)}
 
@@ -755,15 +751,15 @@ def _matches(service: str, repo: str) -> bool:
     return a == b or a.split("/")[-1] == b.split("/")[-1].split("__")[-1]
 
 
-def test_env_by_repo(store: Any, tenant_id: str, project_id: str,
+def test_env_by_repo(store: Any, project_id: str,
                      repos: List[str]) -> Dict[str, Dict[str, str]]:
     """Each repo's bound test databases, as the variables its config reads."""
     out: Dict[str, Dict[str, str]] = {r: {} for r in repos}
-    for db in store.databases.list(tenant_id, project_id):
+    for db in store.databases.list(project_id):
         if db["kind"] != "test":
             continue
         try:
-            url, db = ensure_url(store, tenant_id, project_id, db)
+            url, db = ensure_url(store, project_id, db)
         except DatabaseError:
             continue
         for b in db["bindings"]:
@@ -773,14 +769,14 @@ def test_env_by_repo(store: Any, tenant_id: str, project_id: str,
     return {r: env for r, env in out.items() if env}
 
 
-def without_production(store: Any, tenant_id: str, project_id: str,
+def without_production(store: Any, project_id: str,
                        env: Dict[str, str]) -> Dict[str, str]:
     """Drop any variable that points at a production database."""
     prod = []
-    for db in store.databases.list(tenant_id, project_id):
+    for db in store.databases.list(project_id):
         if db["kind"] == "production":
             try:
-                url, db = ensure_url(store, tenant_id, project_id, db)
+                url, db = ensure_url(store, project_id, db)
             except DatabaseError:
                 continue
             p = parts(url, db["engine"])
@@ -805,29 +801,29 @@ def without_production(store: Any, tenant_id: str, project_id: str,
     return out
 
 
-def shell_env(store: Any, tenant_id: str, project_id: str, repos: List[str],
+def shell_env(store: Any, project_id: str, repos: List[str],
               repo: Optional[str] = None) -> Dict[str, str]:
     """What a chat shell runs with: the project's Live variables and its test databases on a minimal environment; no server."""
     from evariste.services.preview import child_env
     from evariste.services.test_database import preview_env
-    env = dict(preview_env(store, tenant_id, project_id) or {})
-    by_repo = test_env_by_repo(store, tenant_id, project_id, repos)
+    env = dict(preview_env(store, project_id) or {})
+    by_repo = test_env_by_repo(store, project_id, repos)
     if repo is not None:
         env.update(next((e for r, e in by_repo.items() if _matches(repo, r)), {}))
     else:
         for e in by_repo.values():
             env.update(e)
-    return child_env(without_production(store, tenant_id, project_id, env))
+    return child_env(without_production(store, project_id, env))
 
 
-def prompt_block(store: Any, tenant_id: str, project_id: str) -> str:
+def prompt_block(store: Any, project_id: str) -> str:
     """The databases and their rules for the chat's system prompt."""
-    dbs = store.databases.list(tenant_id, project_id)
+    dbs = store.databases.list(project_id)
     if not dbs:
         return ""
     lines = ["DATABASES (Environment → Database; use the db_* tools, never a client in the shell):"]
     for d in dbs:
-        v = describe(d, store, tenant_id, project_id)
+        v = describe(d, store, project_id)
         rule = {"open": "reads and writes run", "approve": "writes wait for the user's Approve",
                 "read": "read-only"}[d["policy"]]
         bound = ", ".join(f"{b['service']}.{b['var']}" for b in d["bindings"])
@@ -836,7 +832,7 @@ def prompt_block(store: Any, tenant_id: str, project_id: str) -> str:
                      + (f" · {d['notes']}" if d["notes"] else ""))
     lines.append("The shell already has each test database in the variables its service reads; "
                  "production connection strings are never in it.")
-    recent = [a for a in store.db_approvals.list(tenant_id, project_id, limit=5)
+    recent = [a for a in store.db_approvals.list(project_id, limit=5)
               if a["status"] != "pending"]
     for a in recent:
         out = a.get("result") or {}
@@ -902,18 +898,18 @@ def _repo_path(session: Any, repo: str) -> Path:
     raise DatabaseError(f"No repo {repo!r} in the checkout. Repos: {', '.join(names)}.")
 
 
-def migrate(store: Any, tenant_id: str, project_id: str, session: Any, *, repo: str, ref: str,
+def migrate(store: Any, project_id: str, session: Any, *, repo: str, ref: str,
             context: str = "", reason: str = "", requested_by: Optional[str] = None) -> Dict[str, Any]:
     """Apply ``repo``'s pending migrations to database ``ref``, under its policy."""
-    db = _database(store, tenant_id, project_id, ref)
+    db = _database(store, project_id, ref)
     if db["policy"] == "read":
         raise DatabaseError(f"{db['name']} is read-only for Évariste; migrations are refused.")
     path = _repo_path(session, repo)
     framework = detect_framework(path)
     if framework is None:
         raise DatabaseError(f"No migrations found in {repo} (EF Core, Alembic, Prisma or Django).")
-    url, db = ensure_url(store, tenant_id, project_id, db)
-    _parts_of(db, store, tenant_id, project_id)  # fail early if host is missing
+    url, db = ensure_url(store, project_id, db)
+    _parts_of(db, store, project_id)
     binds = [b["var"] for b in db["bindings"] if _matches(b["service"], repo)]
     from evariste.services.preview import child_env
     env = child_env({v: url for v in binds} | {"DATABASE_URL": url})
@@ -921,11 +917,10 @@ def migrate(store: Any, tenant_id: str, project_id: str, session: Any, *, repo: 
     if framework == "ef":
         mig, startup = _ef_projects(path)
         from evariste.services import runtimes as rt
-        ver = rt.version_for(store, tenant_id, project_id, "dotnet", [path])
+        ver = rt.version_for(store, project_id, "dotnet", [path])
         _, ef, dn_env = _dotnet(ver)
         env.update(dn_env)
         out_file = Path(tempfile.mkdtemp(prefix="evariste-ef-")) / "migrate.sql"
-        # tool-path installs expose ``dotnet-ef``, not the ``dotnet ef`` subcommand
         cmd = [str(ef), "migrations", "script", "--idempotent", "--project", str(mig),
                "--startup-project", str(startup), "-o", str(out_file)]
         if context:
@@ -936,20 +931,19 @@ def migrate(store: Any, tenant_id: str, project_id: str, session: Any, *, repo: 
             if "More than one DbContext" in hint:
                 hint = "This repo has several DbContexts; pass context. " + hint[-1500:]
             raise DatabaseError(f"dotnet-ef could not build the migration script: {hint[-3000:]}")
-        # utf-8-sig strips the BOM EF Core writes; _clean_sql also guards approve/retry.
         sql = _clean_sql(out_file.read_text(encoding="utf-8-sig"))
         payload = {"framework": "ef", "repo": repo, "context": context, "branch": branch, "sql": sql}
         if db["policy"] == "approve":
-            return _request(store, tenant_id, project_id, db, action="migrate", payload=payload,
+            return _request(store, project_id, db, action="migrate", payload=payload,
                             reason=reason, requested_by=requested_by)
-        res = _execute(_parts_of(db, store, tenant_id, project_id), sql, write=True)
+        res = _execute(_parts_of(db, store, project_id), sql, write=True)
         return {"database": db["name"], "framework": "ef", "applied": True, **res}
     cmd = {"alembic": ["alembic", "upgrade", "head"],
            "prisma": ["npx", "--yes", "prisma", "migrate", "deploy"],
            "django": ["python", "manage.py", "migrate", "--noinput"]}[framework]
     payload = {"framework": framework, "repo": repo, "branch": branch, "command": shlex.join(cmd)}
     if db["policy"] == "approve":
-        return _request(store, tenant_id, project_id, db, action="migrate", payload=payload,
+        return _request(store, project_id, db, action="migrate", payload=payload,
                         reason=reason, requested_by=requested_by)
     cwd = path if framework != "alembic" or (path / "alembic.ini").is_file() \
         else next(path.glob("*/alembic.ini")).parent
@@ -958,44 +952,44 @@ def migrate(store: Any, tenant_id: str, project_id: str, session: Any, *, repo: 
 
 # --------------------------------------------------------------------------- approvals
 
-def approval_view(store: Any, tenant_id: str, project_id: str, a: Dict[str, Any]) -> Dict[str, Any]:
-    db = store.databases.get(tenant_id, project_id, a["database_id"])
+def approval_view(store: Any, project_id: str, a: Dict[str, Any]) -> Dict[str, Any]:
+    db = store.databases.get(project_id, a["database_id"])
     payload = dict(a["payload"])
     sql = payload.pop("sql", None)
     return {**a, "payload": payload, "sql": sql, "database": db["name"] if db else "",
             "kind": db["kind"] if db else ""}
 
 
-def decide(store: Any, tenant_id: str, project_id: str, approval_id: str, *, approve: bool,
-           user_id: Optional[str]) -> Dict[str, Any]:
+def decide(store: Any, project_id: str, approval_id: str, *, approve: bool,
+           user_id: Optional[str] = None) -> Dict[str, Any]:
     """Reject, or approve and run exactly what was asked."""
     if not approve:
-        done = store.db_approvals.decide(tenant_id, project_id, approval_id, status="rejected",
+        done = store.db_approvals.decide(project_id, approval_id, status="rejected",
                                          decided_by=user_id)
         if done is None:
             raise DatabaseError("This request was already decided.")
-        view = approval_view(store, tenant_id, project_id, done)
-        _publish(tenant_id, project_id, view)
+        view = approval_view(store, project_id, done)
+        _publish(project_id, view)
         return view
-    taken = store.db_approvals.decide(tenant_id, project_id, approval_id, status="approved",
+    taken = store.db_approvals.decide(project_id, approval_id, status="approved",
                                       decided_by=user_id)
     if taken is None:
         raise DatabaseError("This request was already decided.")
-    _publish(tenant_id, project_id, approval_view(store, tenant_id, project_id, taken))
-    db = store.databases.get(tenant_id, project_id, taken["database_id"])
+    _publish(project_id, approval_view(store, project_id, taken))
+    db = store.databases.get(project_id, taken["database_id"])
     payload = taken["payload"]
     try:
         if db is None:
             raise DatabaseError("That database was removed.")
-        url, db = ensure_url(store, tenant_id, project_id, db)
+        url, db = ensure_url(store, project_id, db)
         if payload.get("sql"):
-            res = _execute(_parts_of(db, store, tenant_id, project_id), payload["sql"], write=True)
+            res = _execute(_parts_of(db, store, project_id), payload["sql"], write=True)
             result = {"ok": True, "summary": f"{res['affected']} rows changed in {res['ms']} ms", **res}
         else:
             from evariste.services.preview import child_env
             from evariste.services.repo_workspace import ensure_workspace
-            _parts_of(db, store, tenant_id, project_id)  # raise if host missing
-            ws = ensure_workspace(tenant_id=tenant_id, project_id=project_id, store=store,
+            _parts_of(db, store, project_id)
+            ws = ensure_workspace(project_id=project_id, store=store,
                                   branch=payload.get("branch") or None)
             path = _repo_path(ws, payload["repo"])
             binds = [b["var"] for b in db["bindings"] if _matches(b["service"], payload["repo"])]
@@ -1008,9 +1002,9 @@ def decide(store: Any, tenant_id: str, project_id: str, approval_id: str, *, app
     except Exception as exc:
         log.exception("approved database action %s failed", approval_id)
         result, status = {"ok": False, "error": f"{type(exc).__name__}: {exc}"[:600]}, "failed"
-    final = store.db_approvals.decide(tenant_id, project_id, approval_id, status=status,
+    final = store.db_approvals.decide(project_id, approval_id, status=status,
                                       result=json.loads(json.dumps(result, default=str)),
                                       only_from="approved")
-    view = approval_view(store, tenant_id, project_id, final or taken)
-    _publish(tenant_id, project_id, view)
+    view = approval_view(store, project_id, final or taken)
+    _publish(project_id, view)
     return view

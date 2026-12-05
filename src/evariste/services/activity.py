@@ -14,31 +14,30 @@ class ActivityBus:
 
     def __init__(self) -> None:
         self._lock = threading.Lock()
-        self._subs: Dict[Tuple[str, str], List[asyncio.Queue]] = {}
+        self._subs: Dict[str, List[asyncio.Queue]] = {}
         self._loop: Optional[asyncio.AbstractEventLoop] = None
 
     def bind_loop(self, loop: asyncio.AbstractEventLoop) -> None:
         """Remember the loop the sockets live on."""
         self._loop = loop
 
-    def subscribe(self, tenant_id: str, project_id: str) -> asyncio.Queue:
+    def subscribe(self, project_id: str) -> asyncio.Queue:
         queue: asyncio.Queue = asyncio.Queue(maxsize=512)
         with self._lock:
-            self._subs.setdefault((tenant_id, project_id), []).append(queue)
+            self._subs.setdefault(project_id, []).append(queue)
         return queue
 
-    def unsubscribe(self, tenant_id: str, project_id: str, queue: asyncio.Queue) -> None:
-        key = (tenant_id, project_id)
+    def unsubscribe(self, project_id: str, queue: asyncio.Queue) -> None:
         with self._lock:
-            queues = self._subs.get(key, [])
-            self._subs[key] = [q for q in queues if q is not queue]
-            if not self._subs[key]:
-                self._subs.pop(key, None)
+            queues = self._subs.get(project_id, [])
+            self._subs[project_id] = [q for q in queues if q is not queue]
+            if not self._subs[project_id]:
+                self._subs.pop(project_id, None)
 
-    def publish(self, tenant_id: str, project_id: str, event: Dict[str, Any]) -> None:
+    def publish(self, project_id: str, event: Dict[str, Any]) -> None:
         loop = self._loop
         with self._lock:
-            queues = list(self._subs.get((tenant_id, project_id), []))
+            queues = list(self._subs.get(project_id, []))
         if loop is None or not queues:
             return
         for queue in queues:
@@ -64,35 +63,31 @@ BUS = ActivityBus()
 
 
 class GraphWatch:
-    """Tell every open MCP socket that this tenant has a new snapshot."""
+    """Tell every open MCP socket that the workspace has a new snapshot."""
 
     def __init__(self) -> None:
         self._lock = threading.Lock()
-        self._subs: Dict[str, List[asyncio.Queue]] = {}
+        self._subs: List[asyncio.Queue] = []
         self._loop: Optional[asyncio.AbstractEventLoop] = None
 
     def bind_loop(self, loop: asyncio.AbstractEventLoop) -> None:
         self._loop = loop
 
-    def subscribe(self, tenant_id: str) -> asyncio.Queue:
+    def subscribe(self) -> asyncio.Queue:
         queue: asyncio.Queue = asyncio.Queue(maxsize=8)
         with self._lock:
-            self._subs.setdefault(tenant_id, []).append(queue)
+            self._subs.append(queue)
         return queue
 
-    def unsubscribe(self, tenant_id: str, queue: asyncio.Queue) -> None:
+    def unsubscribe(self, queue: asyncio.Queue) -> None:
         with self._lock:
-            queues = self._subs.get(tenant_id, [])
-            self._subs[tenant_id] = [q for q in queues if q is not queue]
-            if not self._subs[tenant_id]:
-                self._subs.pop(tenant_id, None)
+            self._subs = [q for q in self._subs if q is not queue]
 
-    def publish(self, tenant_id: str, version: str,
-                stream: Optional[str] = None) -> None:
+    def publish(self, version: str, stream: Optional[str] = None) -> None:
         loop = self._loop
         event = {"version": version, "stream": stream}
         with self._lock:
-            queues = list(self._subs.get(tenant_id, []))
+            queues = list(self._subs)
         if loop is None or not queues:
             return
         for queue in queues:
@@ -103,12 +98,11 @@ GRAPH_WATCH = GraphWatch()
 
 
 def project_stream(project_id: str) -> str:
-    """Snapshot stream of a dashboard project (see migration v17)."""
+    """Snapshot stream of a dashboard project."""
     return f"project:{project_id}"
 
 
 def notify_snapshot(
-    tenant_id: str,
     version: str,
     *,
     project_id: Optional[str] = None,
@@ -119,7 +113,7 @@ def notify_snapshot(
     """Hot-swap MCP connections on the same stream and refresh the dashboard graph."""
     if stream is None and project_id:
         stream = project_stream(project_id)
-    GRAPH_WATCH.publish(tenant_id, version, stream)
+    GRAPH_WATCH.publish(version, stream)
     event = {
         "type": "graph",
         "tool": "scan",
@@ -130,15 +124,14 @@ def notify_snapshot(
         "edges": edges,
     }
     if project_id:
-        BUS.publish(tenant_id, project_id, event)
+        BUS.publish(project_id, event)
         return
     loop = BUS._loop
     with BUS._lock:
-        keys = [key for key in BUS._subs if key[0] == tenant_id]
-        queues = [(key, list(BUS._subs[key])) for key in keys]
+        queues = [list(qlist) for qlist in BUS._subs.values()]
     if loop is None:
         return
-    for _key, qlist in queues:
+    for qlist in queues:
         for queue in qlist:
             loop.call_soon_threadsafe(_offer, queue, event)
 

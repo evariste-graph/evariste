@@ -12,28 +12,27 @@ from evariste.repositories.base import Repository
 
 class ChatTurnRepository(Repository):
 
-    def start(self, tenant_id: str, project_id: str, turn_id: str, *,
+    def start(self, project_id: str, turn_id: str, *,
               chat_id: Optional[str], question: str) -> bool:
         """Record a running turn; False when this id was already used."""
         with self.db.session() as s:
             if s.get(ChatTurn, turn_id) is not None:
                 return False
-            s.add(ChatTurn(id=turn_id, tenant_id=tenant_id, project_id=project_id,
+            s.add(ChatTurn(id=turn_id, project_id=project_id,
                            chat_id=chat_id, question=question[:20000], status="running",
                            trace=[]))
         return True
 
-    def get(self, tenant_id: str, project_id: str, turn_id: str) -> Optional[ChatTurn]:
+    def get(self, project_id: str, turn_id: str) -> Optional[ChatTurn]:
         with self.db.session() as s:
             return s.execute(select(ChatTurn).where(
-                ChatTurn.id == turn_id, ChatTurn.tenant_id == tenant_id,
-                ChatTurn.project_id == project_id)).scalar_one_or_none()
+                ChatTurn.id == turn_id, ChatTurn.project_id == project_id)).scalar_one_or_none()
 
-    def list_for_project(self, tenant_id: str, project_id: str, limit: int = 10) -> List[ChatTurn]:
+    def list_for_project(self, project_id: str, limit: int = 10) -> List[ChatTurn]:
         with self.db.session() as s:
             return list(s.execute(
                 select(ChatTurn)
-                .where(ChatTurn.tenant_id == tenant_id, ChatTurn.project_id == project_id)
+                .where(ChatTurn.project_id == project_id)
                 .order_by(ChatTurn.updated_at.desc())
                 .limit(limit)
             ).scalars().all())

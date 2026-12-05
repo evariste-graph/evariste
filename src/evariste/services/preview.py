@@ -21,39 +21,35 @@ from urllib.parse import urlparse
 log = logging.getLogger(__name__)
 
 _LOCK = threading.Lock()
-_SESSIONS: Dict[Tuple[str, str], "PreviewSession"] = {}
-# Why the last preview of a project stopped, one line per repo.
-_FAILURES: Dict[Tuple[str, str], List[str]] = {}
-# Projects whose preview was started in this server boot; used to auto-resume
-# previews killed by a deploy (container restart) exactly once per boot.
-_STARTED_THIS_BOOT: set[Tuple[str, str]] = set()
+_SESSIONS: Dict[str, "PreviewSession"] = {}
+_FAILURES: Dict[str, List[str]] = {}
+_STARTED_THIS_BOOT: set[str] = set()
 _NEXT_PORT = 19000
-# Ports claimed for a Live app from pick until that app is stopped.
 _RESERVED_PORTS: Set[int] = set()
 
 
-def _active_marker(tenant_id: str, project_id: str) -> Path:
+def _active_marker(project_id: str) -> Path:
     from evariste.services.repo_workspace import project_dir
 
-    return project_dir(tenant_id, project_id) / ".evariste-preview-active.json"
+    return project_dir(project_id) / ".evariste-preview-active.json"
 
 
-def _mark_active(tenant_id: str, project_id: str) -> None:
-    _STARTED_THIS_BOOT.add((tenant_id, project_id))
+def _mark_active(project_id: str) -> None:
+    _STARTED_THIS_BOOT.add(project_id)
     try:
-        marker = _active_marker(tenant_id, project_id)
+        marker = _active_marker(project_id)
         if marker.parent.is_dir():
             marker.write_text(
-                json.dumps({"tenant_id": tenant_id, "project_id": project_id}),
+                json.dumps({"project_id": project_id}),
                 encoding="utf-8",
             )
     except OSError:
         pass
 
 
-def _clear_active(tenant_id: str, project_id: str) -> None:
+def _clear_active(project_id: str) -> None:
     try:
-        marker = _active_marker(tenant_id, project_id)
+        marker = _active_marker(project_id)
         if marker.is_file():
             marker.unlink()
     except OSError:
@@ -62,29 +58,27 @@ def _clear_active(tenant_id: str, project_id: str) -> None:
 
 def resume_if_killed_by_deploy(
     store: Any,
-    tenant_id: str,
     project_id: str,
 ) -> Optional["PreviewSession"]:
     """If a deploy restarted the server while this project's Live preview was running, relaunch it automatically on first."""
-    key = (tenant_id, project_id)
     with _LOCK:
-        if key in _STARTED_THIS_BOOT:
-            return _SESSIONS.get(key)
-        marker = _active_marker(tenant_id, project_id)
+        if project_id in _STARTED_THIS_BOOT:
+            return _SESSIONS.get(project_id)
+        marker = _active_marker(project_id)
         if not marker.is_file():
             return None
-        _STARTED_THIS_BOOT.add(key)
+        _STARTED_THIS_BOOT.add(project_id)
     try:
         from evariste.services.project_graph import graph_with_memory
         from evariste.services.repo_workspace import ensure_workspace
         from evariste.services.views import start_live
 
-        ws = ensure_workspace(tenant_id=tenant_id, project_id=project_id, store=store)
+        ws = ensure_workspace(project_id=project_id, store=store)
         if ws is None:
             return None
-        graph, *_ = graph_with_memory(store, tenant_id, project_id)
-        start_live(ws, store, tenant_id, project_id, graph)
-        return current(tenant_id, project_id)
+        graph, *_ = graph_with_memory(store, project_id)
+        start_live(ws, store, project_id, graph)
+        return current(project_id)
     except Exception:
         log.warning("auto-resume preview after deploy failed for %s", project_id, exc_info=True)
         return None
@@ -149,7 +143,6 @@ class PreviewService:
 
 @dataclass
 class PreviewSession:
-    tenant_id: str
     project_id: str
     public_base: str
     auth_token: str = ""
@@ -198,31 +191,28 @@ def routes_by_repo(graph) -> Dict[str, List[str]]:
     return out
 
 
-def current(tenant_id: str, project_id: str) -> Optional[PreviewSession]:
+def current(project_id: str) -> Optional[PreviewSession]:
     """The running preview, or ``None`` once every process has exited."""
-    key = (tenant_id, project_id)
     with _LOCK:
-        session = _SESSIONS.get(key)
+        session = _SESSIONS.get(project_id)
     if session is None:
         return None
-    # Leaders may exit while children (MSBuild / ``dotnet watch`` workers)
-    # still build — keep the session until the whole process group is gone.
     if any(proc.poll() is None for proc in session.processes):
         return session
     if any(_pid_alive(svc.pid) for svc in session.services):
         return session
     with _LOCK:
-        _SESSIONS.pop(key, None)
-        _FAILURES[key] = [
+        _SESSIONS.pop(project_id, None)
+        _FAILURES[project_id] = [
             f"{svc.repo}: {_last_line(Path(svc.cwd) / '.evariste-preview' / 'preview.log')}"
             for svc in session.services
         ]
     return None
 
 
-def failures(tenant_id: str, project_id: str) -> List[str]:
+def failures(project_id: str) -> List[str]:
     with _LOCK:
-        return list(_FAILURES.get((tenant_id, project_id), []))
+        return list(_FAILURES.get(project_id, []))
 
 
 def listening(port: int) -> bool:
@@ -347,16 +337,16 @@ def by_live_cookie(project_id: str, cookie: str) -> Optional[PreviewSession]:
     if not cookie:
         return None
     with _LOCK:
-        for (tid, pid), session in _SESSIONS.items():
-            if pid == project_id and session.auth_token and session.auth_token == cookie:
-                return session
+        session = _SESSIONS.get(project_id)
+        if session is not None and session.auth_token and session.auth_token == cookie:
+            return session
     return None
 
 
-def stop(tenant_id: str, project_id: str) -> None:
-    _clear_active(tenant_id, project_id)
+def stop(project_id: str) -> None:
+    _clear_active(project_id)
     with _LOCK:
-        session = _SESSIONS.pop((tenant_id, project_id), None)
+        session = _SESSIONS.pop(project_id, None)
     if session is None:
         return
     # Each app runs in its own process group (``start_new_session``): ``dotnet watch`` and ``npm exec`` leave.
@@ -441,7 +431,6 @@ def _spec_for(
 
 def start(
     *,
-    tenant_id: str,
     project_id: str,
     repos: List[Tuple[str, Path]],
     public_base: str,
@@ -457,28 +446,25 @@ def start(
     found = [(name, path, _spec_for(name, path, base_root, recipes)) for name, path in repos]
     wanted = [name for name, _path, spec in found if spec is not None]
 
-    existing = current(tenant_id, project_id)
+    existing = current(project_id)
     if existing is not None and existing.services:
         alive = [s for s in existing.services if _pid_alive(s.pid)]
         running = {s.repo for s in alive}
-        # Restart only what died or was never started. Stopping every app
-        # because one crashed used to relaunch the whole preview.
         dead = [s.repo for s in existing.services if s.repo not in running]
         missing = [n for n in wanted if n not in {s.repo for s in existing.services}]
         to_run = list(dict.fromkeys([*dead, *missing]))
         if not to_run:
             return existing
         run(
-            tenant_id=tenant_id, project_id=project_id, repos=repos,
+            project_id=project_id, repos=repos,
             only=to_run, public_base=public_base, env=env,
             routes=routes, branches=branches, recipes=recipes, repo_env=repo_env,
             runtime_versions=runtime_versions,
         )
-        return current(tenant_id, project_id) or existing
+        return current(project_id) or existing
     with _LOCK:
-        _FAILURES.pop((tenant_id, project_id), None)
+        _FAILURES.pop(project_id, None)
     session = PreviewSession(
-        tenant_id=tenant_id,
         project_id=project_id,
         public_base=public_base,
         auth_token=secrets.token_urlsafe(32),
@@ -548,15 +534,14 @@ def start(
     # Frontends first, the latest worked-on first: it is what Live shows.
     session.services.sort(key=lambda s: (not s.frontend, -s.touched))
     with _LOCK:
-        _SESSIONS[(tenant_id, project_id)] = session
+        _SESSIONS[project_id] = session
     if session.services:
-        _mark_active(tenant_id, project_id)
+        _mark_active(project_id)
     return session
 
 
 def run(
     *,
-    tenant_id: str,
     project_id: str,
     repos: List[Tuple[str, Path]],
     only: List[str],
@@ -604,15 +589,15 @@ def run(
         many_fronts=many_fronts,
     )
     _lu.attach_hosts(_svc_plan, env)
-    session = current(tenant_id, project_id)
+    session = current(project_id)
     if session is None:
-        session = PreviewSession(tenant_id=tenant_id, project_id=project_id,
+        session = PreviewSession(project_id=project_id,
                                  public_base=public_base, auth_token=secrets.token_urlsafe(32),
                                  runtime_versions=dict(runtime_versions or {}))
     elif runtime_versions:
         session.runtime_versions.update(runtime_versions)
     with _LOCK:
-        _FAILURES.pop((tenant_id, project_id), None)
+        _FAILURES.pop(project_id, None)
     problems: List[str] = []
     for name in only:
         if name not in found:
@@ -646,22 +631,22 @@ def run(
         session.services.append(svc)
     session.services.sort(key=lambda s: (not s.frontend, -s.touched))
     with _LOCK:
-        _SESSIONS[(tenant_id, project_id)] = session
+        _SESSIONS[project_id] = session
     if session.services:
-        _mark_active(tenant_id, project_id)
+        _mark_active(project_id)
     return problems
 
 
-def stop_apps(tenant_id: str, project_id: str, repos: List[str]) -> None:
+def stop_apps(project_id: str, repos: List[str]) -> None:
     """Stop these repos' apps; the preview ends with its last app."""
-    session = current(tenant_id, project_id)
+    session = current(project_id)
     if session is None:
         return
     for svc in [s for s in session.services if s.repo in repos]:
         _end(session, svc)
         session.services.remove(svc)
     if not session.services:
-        stop(tenant_id, project_id)
+        stop(project_id)
 
 
 def _end(session: PreviewSession, svc: PreviewService) -> None:
@@ -840,7 +825,6 @@ def _replace_service(
 
 
 def sync_after_edit(
-    tenant_id: str,
     project_id: str,
     *,
     changed_files: Optional[Dict[str, List[str]]] = None,
@@ -849,13 +833,13 @@ def sync_after_edit(
     env: Optional[Dict[str, str]] = None,
 ) -> int:
     """Refresh a running preview after chat edits land."""
-    session = current(tenant_id, project_id)
+    session = current(project_id)
     if session is None:
         return 0
     changed = changed_files or {}
     restarted = 0
     for svc in list(session.services):
-        if current(tenant_id, project_id) is not session:
+        if current(project_id) is not session:
             break
         path = Path(svc.cwd)
         repo_files = changed.get(svc.repo) or []
@@ -897,13 +881,12 @@ def sync_after_edit(
 
 
 def reapply_env(
-    tenant_id: str,
     project_id: str,
     env: Optional[Dict[str, str]],
     recipes: Optional[Dict[str, Any]] = None,
 ) -> int:
     """Relaunch every Live process with a new env (same ports)."""
-    session = current(tenant_id, project_id)
+    session = current(project_id)
     if session is None or not session.services:
         return 0
     from evariste.services import live_urls as _lu
@@ -919,7 +902,7 @@ def reapply_env(
     _lu.attach_hosts(_svc_plan, bag)
     restarted = 0
     for svc in list(session.services):
-        if current(tenant_id, project_id) is not session:
+        if current(project_id) is not session:
             break
         path = Path(svc.cwd)
         _end(session, svc)

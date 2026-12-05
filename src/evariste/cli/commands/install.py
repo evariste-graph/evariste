@@ -111,9 +111,9 @@ def cmd_up(args: argparse.Namespace) -> int:
     import time
     import webbrowser
 
-    from evariste.auth.tenancy import _discover_local_repos, ensure_local_identity
     from evariste.cli.commands.server import server_main
     from evariste.repositories import Store
+    from evariste.services.local_workspace import discover_local_repos, ensure_local_project
     from evariste.services.scanning import rescan_project
 
     repo = Path(args.repo).expanduser().resolve()
@@ -135,25 +135,22 @@ def cmd_up(args: argparse.Namespace) -> int:
 
     db_dir = Path.home() / ".evariste" / "local"
     db_dir.mkdir(parents=True, exist_ok=True)
-    db_path = str(args.db or (db_dir / "tenants.db"))
+    db_path = str(args.db or (db_dir / "workspace.db"))
 
-    os.environ["EVARISTE_LOCAL_MODE"] = "1"
     os.environ["EVARISTE_PROJECT_NAME"] = project_name
     os.environ["EVARISTE_LOCAL_REPO_PATH"] = str(repo)
-    os.environ.setdefault("EVARISTE_TENANTS_DB", db_path)
+    os.environ.setdefault("EVARISTE_DB_PATH", db_path)
     os.environ.setdefault("EVARISTE_PUBLIC_URL", f"http://localhost:{port}")
 
     # Pre-scan local repositories on boot so the UI opens with the full graph ready.
-    discovered = _discover_local_repos(repo) if repo.is_dir() else []
+    discovered = discover_local_repos(repo) if repo.is_dir() else []
     nodes_count = 0
     edges_count = 0
     try:
         store = Store(db_path)
-        tenant, _ = ensure_local_identity(store)
-        projects = store.projects.list(tenant.id)
-        if projects:
-            pid = str(projects[0]["id"])
-            scan_res = rescan_project(tenant_id=tenant.id, project_id=pid, store=store)
+        pid = ensure_local_project(store)
+        if pid:
+            scan_res = rescan_project(project_id=pid, store=store)
             nodes_count = scan_res.nodes
             edges_count = scan_res.edges
 
@@ -168,7 +165,7 @@ def cmd_up(args: argparse.Namespace) -> int:
                         if cur > last_mtime:
                             last_mtime = cur
                             try:
-                                rescan_project(tenant_id=tenant.id, project_id=pid, store=store)
+                                rescan_project(project_id=pid, store=store)
                             except Exception:
                                 pass
 
@@ -190,7 +187,7 @@ def cmd_up(args: argparse.Namespace) -> int:
     if not args.no_open:
         threading.Timer(1.2, lambda: webbrowser.open(url)).start()
 
-    return server_main(["--host", host, "--port", str(port), "--tenants-db", db_path])
+    return server_main(["--host", host, "--port", str(port), "--db", db_path])
 
 
 def cmd_install(args: argparse.Namespace) -> int:
@@ -562,7 +559,7 @@ def register(sub: argparse._SubParsersAction) -> None:
     p_up.add_argument("--port", type=int, default=8080, help="Port to serve on (default: 8080)")
     p_up.add_argument("--host", default="127.0.0.1", help="Bind host (default: 127.0.0.1)")
     p_up.add_argument("--name", default=None, help="Override workspace project name")
-    p_up.add_argument("--db", default=None, help="Override SQLite DB path (default: ~/.evariste/local/tenants.db)")
+    p_up.add_argument("--db", default=None, help="Override SQLite DB path (default: ~/.evariste/local/workspace.db)")
     p_up.add_argument("--no-open", action="store_true", help="Do not auto-open the browser")
     p_up.add_argument("--no-wire", action="store_true", help="Skip writing .cursor / CLAUDE.md files")
     p_up.add_argument("--no-watch", action="store_true", help="Disable background file-change auto-rescan")

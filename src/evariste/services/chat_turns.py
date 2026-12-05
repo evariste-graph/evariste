@@ -16,16 +16,16 @@ _TASKS: Set["asyncio.Task[Any]"] = set()
 
 
 class TurnRecord:
-    def __init__(self, store: Store, tenant_id: str, project_id: str, turn_id: str,
+    def __init__(self, store: Store, project_id: str, turn_id: str,
                  chat_id: Optional[str], question: str) -> None:
-        self.store, self.tenant_id, self.project_id = store, tenant_id, project_id
+        self.store, self.project_id = store, project_id
         self.id, self.chat_id, self.question = turn_id, chat_id, question
         self.trace: List[Dict[str, Any]] = []
         self.task: Optional[asyncio.Task[Any]] = None
         self.cancelled: bool = False
 
     def start(self) -> bool:
-        return self.store.chat_turns.start(self.tenant_id, self.project_id, self.id,
+        return self.store.chat_turns.start(self.project_id, self.id,
                                            chat_id=self.chat_id, question=self.question)
 
     async def run(self, turn: Awaitable[Any]) -> Any:
@@ -88,9 +88,9 @@ async def detached(record: TurnRecord, turn: Awaitable[Any]) -> Any:
     return await asyncio.shield(task)
 
 
-def cancel_turn(store: Store, tenant_id: str, project_id: str, turn_id: str):
+def cancel_turn(store: Store, project_id: str, turn_id: str):
     """Stop a running turn cleanly and mark it ``cancelled`` in the database."""
-    row = store.chat_turns.get(tenant_id, project_id, turn_id)
+    row = store.chat_turns.get(project_id, turn_id)
     if row is None:
         return None
     if row.status != "running":
@@ -105,12 +105,12 @@ def cancel_turn(store: Store, tenant_id: str, project_id: str, turn_id: str):
             live.task.get_loop().call_soon_threadsafe(live.task.cancel)
         except RuntimeError:
             live.task.cancel()
-    return store.chat_turns.get(tenant_id, project_id, turn_id)
+    return store.chat_turns.get(project_id, turn_id)
 
 
-def state_of(store: Store, tenant_id: str, project_id: str, turn_id: str):
+def state_of(store: Store, project_id: str, turn_id: str):
     """The saved turn; a ``running`` one no task holds any more is marked ``interrupted``."""
-    row = store.chat_turns.get(tenant_id, project_id, turn_id)
+    row = store.chat_turns.get(project_id, turn_id)
     if row is None:
         return None
     live = RUNNING.get(turn_id)
@@ -118,7 +118,7 @@ def state_of(store: Store, tenant_id: str, project_id: str, turn_id: str):
         store.chat_turns.fail(turn_id, row.trace or [],
                               "The server restarted during this turn. Ask again.",
                               status="interrupted")
-        row = store.chat_turns.get(tenant_id, project_id, turn_id)
+        row = store.chat_turns.get(project_id, turn_id)
     elif live is not None and row.status == "running":
         row.trace = [dict(i) for i in live.trace]
     return row
@@ -135,12 +135,12 @@ def _strip_response_patches(resp: Any) -> Any:
     return {**resp, "changes": slim_changes}
 
 
-def active_turns(store: Store, tenant_id: str, project_id: str, limit: int = 100):
+def active_turns(store: Store, project_id: str, limit: int = 100):
     """Recent turns for ``project_id``, with live in-memory traces merged."""
-    rows = store.chat_turns.list_for_project(tenant_id, project_id, limit=limit)
+    rows = store.chat_turns.list_for_project(project_id, limit=limit)
     out = []
     for r in rows:
-        fresh = state_of(store, tenant_id, project_id, r.id)
+        fresh = state_of(store, project_id, r.id)
         if fresh is not None:
             if fresh.status == "done":
                 fresh.trace = []

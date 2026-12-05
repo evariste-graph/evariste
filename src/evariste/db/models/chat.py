@@ -13,10 +13,9 @@ class ChatTurn(Base):
     """One question and what the turn has streamed so far; the answer once done."""
 
     __tablename__ = "chat_turns"
-    __table_args__ = (Index("ix_chat_turns_chat", "tenant_id", "project_id", "chat_id"),)
+    __table_args__ = (Index("ix_chat_turns_chat", "project_id", "chat_id"),)
 
     id: Mapped[str] = mapped_column(String(64), primary_key=True)
-    tenant_id: Mapped[str] = mapped_column(ForeignKey("tenants.id", ondelete="CASCADE"))
     project_id: Mapped[str] = mapped_column(ForeignKey("projects.id", ondelete="CASCADE"))
     chat_id: Mapped[Optional[str]] = mapped_column(String(64))
     question: Mapped[str] = mapped_column(Text, default="")

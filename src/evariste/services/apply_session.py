@@ -142,14 +142,12 @@ class ApplySession:
     repos: List[ApplyRepo] = field(default_factory=list)
     parent: Path = field(default_factory=Path)
     persistent: bool = False
-    tenant_id: Optional[str] = None
     project_id: Optional[str] = None
     note: str = ""
 
 
 def open_apply_session(
     *,
-    tenant_id: str,
     project_id: str,
     store: Store,
     branch: Optional[str] = None,
@@ -160,7 +158,6 @@ def open_apply_session(
 
     try:
         return ensure_workspace(
-            tenant_id=tenant_id,
             project_id=project_id,
             store=store,
             branch=branch,

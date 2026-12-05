@@ -32,31 +32,18 @@ from evariste.repositories import Store
 
 @pytest.fixture
 def client_and_key(tmp_path, monkeypatch):
-    """Returns ``(client, api_key, tenant_id)``.
-
-    We register via the pre-Auth ``/user/register`` endpoint to
-    mint an ``sk_live_...`` API key — simpler than wiring a Auth
-    JWT fixture here (which the user-dep accepts equivalently).
-    """
-    monkeypatch.setenv("EVARISTE_PUBLIC_SIGNUP", "1")
+    """Returns ``(client, '', '', store)`` for single-workspace OSS mode."""
     store = Store(db_path=tmp_path / "t.db")
     app = FastAPI()
     app.state.store = store
     app.include_router(make_user_router())
     install_error_handlers(app)
     client = TestClient(app)
-    reg = client.post(
-        "/user/register",
-        json={"email": "a@b.c", "display_name": "A"},
-    )
-    assert reg.status_code == 200
-    api_key = reg.json()["api_key"]
-    tenant_id = reg.json()["tenant_id"]
-    return client, api_key, tenant_id, store
+    return client, "", "", store
 
 
 def _h(api_key: str) -> dict:
-    return {"Authorization": f"Bearer {api_key}"}
+    return {}
 
 
 def test_project_crud_roundtrip(client_and_key):
@@ -120,13 +107,11 @@ def test_project_crud_roundtrip(client_and_key):
     assert r.status_code == 404
 
 
-def test_service_not_found_maps_to_404_in_create_app(tmp_path, monkeypatch):
+def test_service_not_found_maps_to_404_in_create_app(tmp_path):
     from evariste.api.app import create_app
 
-    monkeypatch.setenv("EVARISTE_PUBLIC_SIGNUP", "1")
     client = TestClient(create_app(scope="frontend", store=Store(db_path=tmp_path / "t.db")))
-    api_key = client.post("/user/register", json={"email": "a@b.c"}).json()["api_key"]
-    r = client.get("/user/projects/prj_missing/architecture", headers=_h(api_key))
+    r = client.get("/user/projects/prj_missing/architecture")
     assert r.status_code == 404
     assert r.json() == {"detail": "project not found"}
 
@@ -252,7 +237,6 @@ def test_graph_filters_by_project_repos(client_and_key):
         "edges": [],
     }
     store.snapshots.put(
-        tenant_id=tid,
         version="v_test_1",
         graph_payload_json=payload,
     )
@@ -272,10 +256,10 @@ def test_graph_filters_by_project_repos(client_and_key):
 
 
 def test_integrations_list_never_exposes_access_token(client_and_key):
-    client, api_key, tid, store = client_and_key
+    client, api_key, _tid, store = client_and_key
 
     store.integrations.upsert(
-        tenant_id=tid, provider="github",
+        provider="github",
         access_token="ghp_fake", user_login="alice",
         scopes="repo user:email",
     )
@@ -343,29 +327,6 @@ def test_own_project_named_like_the_example_is_not_the_example(client_and_key):
     client.patch(f"/user/projects/{rows[0]['id']}", headers=_h(api_key), json={"name": "Demo"})
     mine = client.post("/user/projects", headers=_h(api_key), json={"name": "Évariste"}).json()
     assert mine["kind"] is None
-
-
-def test_migration_tags_a_renamed_example(tmp_path):
-    """A row the old code created and the user renamed is still the example."""
-    from sqlalchemy import text
-    from evariste.db.session import Database
-    from evariste.services.example_project import EXAMPLE_DESCRIPTION
-
-    db = Database(tmp_path / "t.db", migrate=False)
-    db.upgrade("0003")
-    with db.engine.begin() as c:
-        c.execute(text("INSERT INTO tenants (id, sub_status, plan, created_at) "
-                       "VALUES ('tnt_a', 'active', 'free', 1)"))
-        c.execute(text("INSERT INTO projects (id, tenant_id, name, description, created_at) "
-                       "VALUES ('prj_old', 'tnt_a', 'renamed', :d, 1), "
-                       "('prj_mine', 'tnt_a', 'Évariste', 'my app', 2)"),
-                  {"d": EXAMPLE_DESCRIPTION})
-    db = Database(tmp_path / "t.db")
-    with db.engine.connect() as c:
-        kinds = dict(c.execute(text("SELECT id, kind FROM projects")).all())
-        seeded = c.execute(text("SELECT example_seeded_at FROM tenants")).scalar()
-    assert kinds == {"prj_old": "example", "prj_mine": None}
-    assert seeded
 
 
 def test_filter_and_shape_ships_memory_labels() -> None:

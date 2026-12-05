@@ -96,7 +96,7 @@ def project(client_and_key, tmp_path: Path, monkeypatch):  # noqa: F811
     client.post(f"/user/projects/{pid}/repos/{repo['id']}", headers=_h(api_key))
     src = tmp_path / "src"
     src.mkdir()
-    store.snapshots.put(tid, "v1", _scan_workspace_to_payload([("be", str(_with_mixins(src)))]),
+    store.snapshots.put("v1", _scan_workspace_to_payload([("be", str(_with_mixins(src)))]),
                        stream=project_stream(pid))
     return client, api_key, tid, store, pid
 
@@ -110,7 +110,7 @@ def test_generate_then_preview_gets_the_sqlite_url(project) -> None:
     assert {t["name"] for t in view["tables"]} == {"users", "plans"}
     assert view["engine"] == "SQLite" and view["url"].startswith("sqlite:///")
     assert "DATABASE_URL" in view["env_names"]
-    assert preview_env(store, tid, pid)["DATABASE_URL"] == view["url"]
+    assert preview_env(store, pid)["DATABASE_URL"] == view["url"]
 
 
 def test_custom_credentials_are_sealed_masked_and_checked(project, monkeypatch) -> None:
@@ -125,8 +125,8 @@ def test_custom_credentials_are_sealed_masked_and_checked(project, monkeypatch) 
         "mode": "custom", "env": {"DATABASE_URL": url}}).json()
     assert view["mode"] == "custom"
     assert view["custom"] == {"DATABASE_URL": "postgresql://•••@test-db.example.com:5432/acme_test"}
-    assert "s3cret-pw" not in store.test_db.get(tid, pid).env_sealed
-    assert preview_env(store, tid, pid)["DATABASE_URL"] == url
+    assert "s3cret-pw" not in store.test_db.get(pid).env_sealed
+    assert preview_env(store, pid)["DATABASE_URL"] == url
 
     back = client.put(f"/user/projects/{pid}/test-db", headers=_h(api_key),
                       json={"mode": "generated"}).json()

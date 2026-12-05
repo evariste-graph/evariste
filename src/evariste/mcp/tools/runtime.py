@@ -13,8 +13,8 @@ from evariste.runtime import tracer as runtime
 
 def _runtime_events_source(ctx: Context) -> List[dict]:
     """Pick the right event source for runtime tools."""
-    if ctx.events_store is not None and ctx.tenant_id:
-        return ctx.events_store.events(ctx.tenant_id)
+    if ctx.events_store is not None:
+        return ctx.events_store.events()
     if ctx.server_url:
         return ctx.http_get("/api/runtime/history").get("events", [])
     return runtime.events()
@@ -22,8 +22,8 @@ def _runtime_events_source(ctx: Context) -> List[dict]:
 
 def tool_list_runs(args: Dict[str, Any], ctx: Context) -> Dict[str, Any]:
     limit = clip(args.get("limit"), default=20)
-    if ctx.events_store is not None and ctx.tenant_id:
-        runs = ctx.events_store.runs(ctx.tenant_id)
+    if ctx.events_store is not None:
+        runs = ctx.events_store.runs()
     elif ctx.server_url:
         data = ctx.http_get("/api/runs")
         runs = data.get("runs", [])
@@ -34,8 +34,8 @@ def tool_list_runs(args: Dict[str, Any], ctx: Context) -> Dict[str, Any]:
 
 def tool_get_run(args: Dict[str, Any], ctx: Context) -> Dict[str, Any]:
     run_id = int(args["run_id"])
-    if ctx.events_store is not None and ctx.tenant_id:
-        events = ctx.events_store.run_events(ctx.tenant_id, run_id)
+    if ctx.events_store is not None:
+        events = ctx.events_store.run_events(run_id)
     elif ctx.server_url:
         data = ctx.http_get(f"/api/runs/{run_id}/events")
         events = data.get("events", [])

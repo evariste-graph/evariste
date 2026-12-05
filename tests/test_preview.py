@@ -25,13 +25,11 @@ def test_detect_invalid_package_json_does_not_crash(tmp_path: Path) -> None:
 
 
 def test_live_cookie_roundtrip() -> None:
-    session = PreviewSession(
-        tenant_id="tnt",
-        project_id="prj",
+    session = PreviewSession( project_id="prj",
         public_base="/user/projects/prj/live/",
         auth_token="tok",
     )
-    preview_mod._SESSIONS[("tnt", "prj")] = session
+    preview_mod._SESSIONS["prj"] = session
     try:
         assert by_live_cookie("prj", "tok") is session
         assert by_live_cookie("prj", "nope") is None
@@ -52,12 +50,12 @@ def test_crashed_preview_is_not_current(tmp_path: Path) -> None:
     )
     proc = subprocess.Popen(["true"])
     proc.wait()
-    session = PreviewSession(tenant_id="tnt", project_id="dead", public_base="/x/")
+    session = PreviewSession( project_id="dead", public_base="/x/")
     session.processes.append(proc)
     session.services.append(PreviewService(
         repo="org/web", kind="vite", port=19999, pid=proc.pid, cwd=str(tmp_path), cmd=["true"],
     ))
-    preview_mod._SESSIONS[("tnt", "dead")] = session
+    preview_mod._SESSIONS["dead"] = session
     try:
         assert current("tnt", "dead") is None
         assert failures("tnt", "dead") == [
@@ -244,7 +242,7 @@ def test_mobile_apps_are_phones() -> None:
     assert expo.native and not expo.frontend and expo.device == "phone"
     assert flutter.frontend and flutter.device == "phone" and flutter.upstream_base == "/"
     assert web.device is None and web.upstream_base == "/live/w/"
-    session = PreviewSession(tenant_id="t", project_id="p", public_base="/live/", services=[expo, web])
+    session = PreviewSession( project_id="p", public_base="/live/", services=[expo, web])
     assert session.backends == []  # an Expo app is neither the frame nor an API
 
 
@@ -286,7 +284,7 @@ def test_rewrite_location_inside_the_proxy_path_is_kept() -> None:
 def _session(*services) -> PreviewSession:
     from evariste.services.preview import PreviewService
 
-    s = PreviewSession(tenant_id="t", project_id="p", public_base="/user/projects/p/live/")
+    s = PreviewSession( project_id="p", public_base="/user/projects/p/live/")
     for repo, kind, port, extra in services:
         s.services.append(PreviewService(repo=repo, kind=kind, port=port, pid=1, cwd="/x", cmd=[], **extra))
     return s
@@ -378,10 +376,10 @@ def test_stop_ends_the_servers_a_watcher_started(tmp_path: Path) -> None:
             break
         time.sleep(0.05)
     child = int(pidfile.read_text())
-    session = PreviewSession(tenant_id="t", project_id="stop", public_base="/x/")
+    session = PreviewSession( project_id="stop", public_base="/x/")
     session.processes.append(proc)
     session.services.append(PreviewService(repo="o/a", kind="dotnet", port=1, pid=proc.pid, cwd="/x", cmd=[]))
-    preview_mod._SESSIONS[("t", "stop")] = session
+    preview_mod._SESSIONS["stop"] = session
     stop("t", "stop")
     time.sleep(0.2)
     try:
@@ -424,7 +422,7 @@ def test_start_fills_missing_apps_after_frontend_only_run(tmp_path: Path, monkey
 
     monkeypatch.setattr(preview_mod, "_launch", fake_launch)
     repos = [("o/web", web), ("o/api", api)]
-    kw = dict(tenant_id="t", project_id="gap", repos=repos, public_base="/live/")
+    kw = dict( project_id="gap", repos=repos, public_base="/live/")
     try:
         assert run(**kw, only=["o/web"]) == []
         assert [s.repo for s in current("t", "gap").services] == ["o/web"]
@@ -456,7 +454,7 @@ def test_run_starts_or_restarts_only_the_asked_repos(tmp_path: Path, monkeypatch
 
     monkeypatch.setattr(preview_mod, "_launch", fake_launch)
     repos = [("o/web", tmp_path / "web"), ("o/admin", tmp_path / "admin"), ("o/docs", tmp_path / "docs")]
-    kw = dict(tenant_id="t", project_id="run", repos=repos, public_base="/live/")
+    kw = dict( project_id="run", repos=repos, public_base="/live/")
     try:
         assert run(**kw, only=["o/web"]) == []
         assert [s.repo for s in current("t", "run").services] == ["o/web"]
@@ -508,7 +506,7 @@ def test_sync_after_edit_hot_reloads_source_and_restarts_on_dep_change(tmp_path:
     monkeypatch.setattr(preview_mod, "_launch", fake_launch)
     repos = [("o/web", web), ("o/api", api)]
     try:
-        assert run(tenant_id="t", project_id="sync", repos=repos,
+        assert run( project_id="sync", repos=repos,
                    only=["o/web", "o/api"], public_base="/live/") == []
         before = {s.repo: (s.pid, s.port) for s in current("t", "sync").services}
 
@@ -594,7 +592,7 @@ def test_dotnet_launch_isolates_msbuild_and_keeps_packages(tmp_path: Path, monke
     monkeypatch.delenv("NUGET_PACKAGES", raising=False)
     monkeypatch.setattr(preview_mod.subprocess, "Popen", fake_popen)
     monkeypatch.setattr(preview_mod, "_kill_strays", lambda root, marker: swept.append((root, marker)) or [])
-    session = PreviewSession(tenant_id="t", project_id="p", public_base="/live/", auth_token="x")
+    session = PreviewSession( project_id="p", public_base="/live/", auth_token="x")
     spec = preview_mod._Spec(kind="dotnet", cmd_template=["dotnet", "watch", "run", "--urls", "http://127.0.0.1:{port}"])
     svc = preview_mod._launch(session, "api", tmp_path, spec, "", {}, routes=[], branch=None)
 
@@ -650,7 +648,7 @@ def test_start_restarts_only_the_dead_app(tmp_path: Path, monkeypatch) -> None:
 
     monkeypatch.setattr(preview_mod, "_launch", fake_launch)
     repos = [("o/web", tmp_path / "web"), ("o/api", tmp_path / "api")]
-    kw = dict(tenant_id="t", project_id="dead", repos=repos, public_base="/live/")
+    kw = dict( project_id="dead", repos=repos, public_base="/live/")
     try:
         assert run(**kw, only=["o/web", "o/api"]) == []
         web = next(s for s in current("t", "dead").services if s.repo == "o/web")
@@ -754,13 +752,11 @@ def test_reapply_env_survives_evict_port_shrinking_services(
         repo="o/api", kind="python", port=19102, pid=41002,
         cwd=str(api_dir), cmd=["uvicorn"], base="/", routes=["/v1"],
     )
-    session = pv.PreviewSession(
-        tenant_id="t_evict",
-        project_id="prj_evict",
+    session = pv.PreviewSession( project_id="prj_evict",
         public_base="/p/hevict/",
         services=[s_web, s_api],
     )
-    pv._SESSIONS[("t_evict", "prj_evict")] = session
+    pv._SESSIONS["prj_evict"] = session
 
     next_pid = iter([51001, 51002])
 

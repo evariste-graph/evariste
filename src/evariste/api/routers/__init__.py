@@ -5,22 +5,14 @@ from __future__ import annotations
 from fastapi import APIRouter
 
 from evariste.api.routers import (
-    account,
-    billing,
     health,
     integrations,
-    keys,
     projects,
     resources,
-    session,
 )
 
 USER_ROUTERS = (
     health,
-    session,
-    account,
-    keys,
-    billing,
     resources,
     projects,
     integrations,

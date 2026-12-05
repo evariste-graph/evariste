@@ -98,7 +98,7 @@ def tool_about(args: Dict[str, Any], ctx: Context) -> Dict[str, Any]:
         },
         "runtime_available": (
             ctx.server_url is not None
-            or (ctx.events_store is not None and ctx.tenant_id is not None)
+            or ctx.events_store is not None
         ),
         **_repo_fields(),
         "built_with": getattr(current_graph(), "built_with", None),
@@ -134,8 +134,8 @@ def tool_recall(args: Dict[str, Any], ctx: Context) -> Dict[str, Any]:
     hg = None
     try:
         from evariste.analysis.diffusion import RuntimeHypergraph
-        if ctx.store is not None and ctx.tenant_id:
-            row = ctx.store.diffusion.get_state(ctx.tenant_id, ctx.stream)
+        if ctx.store is not None:
+            row = ctx.store.diffusion.get_state(ctx.stream)
             if row is not None:
                 hg = RuntimeHypergraph.from_state(row.to_dict())
         elif ctx.source_path:
@@ -145,8 +145,8 @@ def tool_recall(args: Dict[str, Any], ctx: Context) -> Dict[str, Any]:
                 saved_hg = local_ks.load_hypergraph(stream=ctx.stream)
                 if saved_hg:
                     hg = RuntimeHypergraph.from_state(saved_hg)
-        if ctx.events_store is not None and ctx.tenant_id:
-            evs = ctx.events_store.events(ctx.tenant_id)
+        if ctx.events_store is not None:
+            evs = ctx.events_store.events()
             if evs:
                 hg = hg or RuntimeHypergraph()
                 hg.ingest_events(evs, graph=graph)
@@ -158,7 +158,6 @@ def tool_recall(args: Dict[str, Any], ctx: Context) -> Dict[str, Any]:
         graph=graph,
         limit=cap,
         hypergraph=hg,
-        tenant_id=ctx.tenant_id,
         stream=ctx.stream,
         snapshot_version=ctx.snapshot_version,
         store=ctx.store,
@@ -294,10 +293,8 @@ def tool_repo_summary(args: Dict[str, Any], ctx: Context) -> Dict[str, Any]:
     if pairs:
         out["front_to_back_count"] = len(pairs)
         out["front_to_back"] = pairs[:40]
-    # Hosted path: show how much live trace data is buffered for this
-    # tenant (pushed via POST /v1/events from attach_runtime / evariste run).
-    if ctx.events_store is not None and ctx.tenant_id:
-        st = ctx.events_store.tenant_stats(ctx.tenant_id)
+    if ctx.events_store is not None:
+        st = ctx.events_store.workspace_stats()
         if st:
             out["live_trace"] = {
                 "buffered_events": st["events"],

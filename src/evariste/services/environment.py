@@ -115,7 +115,6 @@ def parse_import(content: str, fmt: str = "auto") -> Dict[str, str]:
 
 def import_config(
     store: Any,
-    tenant_id: str,
     project_id: str,
     content: str,
     *,
@@ -125,9 +124,9 @@ def import_config(
     """Seal pasted vars as the project's custom preview environment."""
     parsed = with_dotnet_aliases(parse_import(content, fmt))
     if merge:
-        existing = custom_env(store, tenant_id, project_id)
+        existing = custom_env(store, project_id)
         parsed = {**existing, **parsed}
-    save_custom(store, tenant_id, project_id, parsed)
+    save_custom(store, project_id, parsed)
     return parsed
 
 
@@ -177,30 +176,26 @@ def var_meta(name: str) -> Dict[str, str]:
 
 def put_vars(
     store: Any,
-    tenant_id: str,
     project_id: str,
     *,
     set_vars: Optional[Dict[str, str]] = None,
     unset: Optional[List[str]] = None,
 ) -> Dict[str, str]:
     """Merge sealed Live overrides. Disk appsettings stay untouched; env wins at spawn."""
-    existing = custom_env(store, tenant_id, project_id)
+    existing = custom_env(store, project_id)
     merged = dict(existing)
     for key in unset or []:
         merged.pop(key, None)
     if set_vars:
         merged.update(with_dotnet_aliases(check_custom(set_vars)))
     if not merged:
-        # Clearing everything: stay custom with empty seal so generated SQLite
-        # does not silently come back until the user switches mode.
-        store.test_db.put(tenant_id, project_id, mode="custom", env_sealed=seal({}))
+        store.test_db.put(project_id, mode="custom", env_sealed=seal({}))
         return {}
-    save_custom(store, tenant_id, project_id, merged)
-    # Named DBs for chat keep their own sealed copy — refresh when Secrets change.
+    save_custom(store, project_id, merged)
     if set_vars:
         try:
             from evariste.services import databases as dbs
-            dbs.resync_bound_secrets(store, tenant_id, project_id, set_vars)
+            dbs.resync_bound_secrets(store, project_id, set_vars)
         except Exception:
             log.debug("resync named databases from Secrets failed", exc_info=True)
     return merged
@@ -375,17 +370,16 @@ def _inferred_links(apps: List[Dict[str, Any]]) -> List[Dict[str, str]]:
 
 def reveal_project_vars(
     store: Any,
-    tenant_id: str,
     project_id: str,
 ) -> Dict[str, str]:
     """Return unmasked values for the project's sealed overrides + repo defaults."""
     out: Dict[str, str] = {}
-    session = ensure_workspace(tenant_id=tenant_id, project_id=project_id, store=store)
+    session = ensure_workspace(project_id=project_id, store=store)
     if session is not None:
         for repo in session.repos:
             path = Path(repo.path) if not isinstance(repo.path, Path) else repo.path
             if not path.is_dir():
-                path = project_dir(tenant_id, project_id) / repo.name.replace("/", "__")
+                path = project_dir(project_id) / repo.name.replace("/", "__")
             if not path.is_dir():
                 continue
             for item in _scan_repo_vars_with_defaults(path):
@@ -393,7 +387,7 @@ def reveal_project_vars(
                 default = item.get("default")
                 if name and default and name not in out:
                     out[name] = str(default)
-    applied = preview_env(store, tenant_id, project_id) or {}
+    applied = preview_env(store, project_id) or {}
     for k, v in with_dotnet_aliases(applied).items():
         if k == "EVARISTE_TEST_DB":
             continue
@@ -405,18 +399,17 @@ def reveal_project_vars(
 
 def infer_project_vars(
     store: Any,
-    tenant_id: str,
     project_id: str,
 ) -> Dict[str, str]:
     """Seal defaults found in each repo's own config files (appsettings, .env)."""
-    session = ensure_workspace(tenant_id=tenant_id, project_id=project_id, store=store)
+    session = ensure_workspace(project_id=project_id, store=store)
     inferred: Dict[str, str] = {}
 
     if session is not None:
         for repo in session.repos:
             path = Path(repo.path) if not isinstance(repo.path, Path) else repo.path
             if not path.is_dir():
-                path = project_dir(tenant_id, project_id) / repo.name.replace("/", "__")
+                path = project_dir(project_id) / repo.name.replace("/", "__")
             if not path.is_dir():
                 continue
             for item in _scan_repo_vars_with_defaults(path)[:60]:
@@ -426,10 +419,9 @@ def infer_project_vars(
                     inferred.setdefault(k, str(v))
 
     if not inferred:
-        return custom_env(store, tenant_id, project_id)
+        return custom_env(store, project_id)
 
-    # Merge with existing custom overrides (user-set values always take precedence).
-    existing = custom_env(store, tenant_id, project_id)
+    existing = custom_env(store, project_id)
     merged: Dict[str, str] = {}
     for k, v in inferred.items():
         try:
@@ -439,13 +431,12 @@ def infer_project_vars(
             continue
     merged.update(existing)
     if merged:
-        save_custom(store, tenant_id, project_id, with_dotnet_aliases(merged))
+        save_custom(store, project_id, with_dotnet_aliases(merged))
     return merged
 
 
 def build_view(
     store: Any,
-    tenant_id: str,
     project_id: str,
     *,
     graph: Any = None,
@@ -453,16 +444,15 @@ def build_view(
     """One payload for the Environment tab."""
     from evariste.services.test_database import custom_env as _ce
 
-    row = store.test_db.get(tenant_id, project_id)
-    applied_raw = preview_env(store, tenant_id, project_id) or {}
+    row = store.test_db.get(project_id)
+    applied_raw = preview_env(store, project_id) or {}
     applied_raw = with_dotnet_aliases(applied_raw)
-    # Generated mode has no sealed custom; still expose aliases in the view.
     applied = masked(applied_raw) if applied_raw else {}
 
-    session = ensure_workspace(tenant_id=tenant_id, project_id=project_id, store=store)
+    session = ensure_workspace(project_id=project_id, store=store)
     routes = routes_by_repo(graph) if graph is not None else {}
     from evariste.services import preview_recipes as pr
-    recipes = pr.load_all(store, tenant_id, project_id)
+    recipes = pr.load_all(store, project_id)
     apps: List[Dict[str, Any]] = []
     all_declared: set[str] = set()
     repo_scans: List[Tuple[Any, Path, Optional[Any], Optional[str], str, List[Dict[str, Optional[str]]]]] = []
@@ -470,8 +460,7 @@ def build_view(
         for repo in session.repos:
             path = Path(repo.path) if not isinstance(repo.path, Path) else repo.path
             if not path.is_dir():
-                # RepoHead uses .path — ApplyRepo too. Fall back to project layout.
-                path = project_dir(tenant_id, project_id) / repo.name.replace("/", "__")
+                path = project_dir(project_id) / repo.name.replace("/", "__")
             recipe = recipes.get(repo.name)
             spec = detect(path, "/live/") if path.is_dir() and recipe is None else None
             kind = (recipe.kind if recipe else None) or (spec.kind if spec else None)
@@ -565,7 +554,7 @@ def build_view(
                 used_ports.add(int(recipe.port))
             else:
                 ports[app["repo"]] = fixed_port_for(project_id, app["repo"], used_ports)
-        public_root = _lu.abs_live_root(store, tenant_id, project_id)
+        public_root = _lu.abs_live_root(store, project_id)
         services = _lu.plan_services(apps, ports=ports, public_root=public_root)
         values_for_annotate = dict(applied_raw)
         for _repo, path, _recipe, _kind, _app_role, scanned in repo_scans:
@@ -577,7 +566,7 @@ def build_view(
         _lu.attach_hosts(services, values_for_annotate)
         to_seal = _lu.annotate_vars(apps, values_for_annotate, services, links=links)
         if to_seal:
-            put_vars(store, tenant_id, project_id, set_vars=to_seal)
+            put_vars(store, project_id, set_vars=to_seal)
             applied_raw.update(to_seal)
             applied_raw = with_dotnet_aliases(applied_raw)
             applied = masked(applied_raw)
@@ -592,7 +581,7 @@ def build_view(
             ]
             try:
                 preview_restarted = bool(
-                    reapply_env(tenant_id, project_id, applied_raw, recipes=recipes)
+                    reapply_env(project_id, applied_raw, recipes=recipes)
                 )
             except Exception:
                 pass
@@ -606,7 +595,7 @@ def build_view(
         "url": summary.get("url"),
         "built_at": summary.get("built_at"),
         "tables": summary.get("tables") or [],
-        "custom": masked(_ce(store, tenant_id, project_id)),
+        "custom": masked(_ce(store, project_id)),
         "applied": applied,
         "applied_names": sorted(applied_raw),
         "apps": apps,

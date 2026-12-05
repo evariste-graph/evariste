@@ -5,8 +5,6 @@ import os
 from typing import Optional, Union
 
 from evariste.db.session import DEFAULT_DB_PATH, Database
-from evariste.repositories.accounts import (ApiKeyRepository, AuditRepository,
-                                            TenantRepository, UserRepository)
 from evariste.repositories.chat import ChatTurnRepository
 from evariste.repositories.databases import DatabaseRepository, DbApprovalRepository
 from evariste.repositories.files import ChatFileRepository
@@ -15,7 +13,6 @@ from evariste.repositories.graphs import (AnnotationRepository, DiffusionReposit
                                           GraphSnapshotMeta, SnapshotRepository)
 from evariste.repositories.projects import (IntegrationRepository, ProjectRepository,
                                             RepoRepository)
-from evariste.repositories.teams import ProjectMemberRepository
 from evariste.repositories.usage import (LlmUsageRepository, PreviewRecipesRepository,
                                          RevisionRepository, RuntimesRepository,
                                          SavingsRepository, TestDbRepository, month_start)
@@ -27,10 +24,6 @@ class Store:
     def __init__(self, db_path: Union[str, os.PathLike, None] = None, *,
                  db: Optional[Database] = None) -> None:
         self.db = db or Database(db_path if db_path is not None else DEFAULT_DB_PATH)
-        self.tenants = TenantRepository(self.db)
-        self.api_keys = ApiKeyRepository(self.db)
-        self.users = UserRepository(self.db)
-        self.audit = AuditRepository(self.db)
         self.projects = ProjectRepository(self.db)
         self.repos = RepoRepository(self.db)
         self.integrations = IntegrationRepository(self.db)
@@ -49,7 +42,6 @@ class Store:
         self.db_approvals = DbApprovalRepository(self.db)
         self.chat_files = ChatFileRepository(self.db)
         self.chat_turns = ChatTurnRepository(self.db)
-        self.members = ProjectMemberRepository(self.db)
 
     def transaction(self):
         """Atomic Unit of Work spanning multiple ``store.<repo>.*`` calls."""

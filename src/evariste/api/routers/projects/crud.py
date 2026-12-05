@@ -3,20 +3,12 @@
 from __future__ import annotations
 
 import logging
-from typing import List, Optional, Tuple
+from typing import List, Optional
 
-from fastapi import (
-    APIRouter,
-    Depends,
-    HTTPException,
-    Query,
-)
+from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy.exc import IntegrityError
 
-from evariste.api.deps import _get_store, _user_dep
-from evariste.auth.tenancy import (
-    Tenant,
-)
+from evariste.api.deps import _get_store
 from evariste.repositories import Store
 from evariste.schemas.project import (
     Development,
@@ -33,65 +25,43 @@ from evariste.schemas.project import (
     SavingsLogRow,
 )
 from evariste.services.activity import project_stream
+from evariste.services.example_project import ensure_example_project
+from evariste.services.local_workspace import ensure_local_project, is_local_mode
 from evariste.services.savings_history import savings_history
 
 log = logging.getLogger(__name__)
 
-# Module-level router — see sibling modules for the rationale.
 router = APIRouter(prefix="/user", tags=["user"])
-
-
 
 
 @router.get("/projects", response_model=List[ProjectListItem])
 def list_projects(
-    auth: Tuple[Tenant, Optional[str]] = Depends(_user_dep),
     store: Store = Depends(_get_store),
 ) -> List[ProjectListItem]:
-    tenant, user_id = auth
-    from evariste.auth.tenancy import ensure_local_project, local_mode_enabled
-    from evariste.services.teams import visible_project_ids
-
-    savings = store.savings.totals_by_project(tenant.id)
-    if local_mode_enabled():
-        only_id = ensure_local_project(store, tenant.id)
-        return [
-            ProjectListItem(**row, savings=ProjectSavings(**savings.get(row["id"], {})))
-            for row in store.projects.list(tenant.id)
-            if row["id"] == only_id
-        ]
-
-    visible = visible_project_ids(store, tenant.id, user_id)
-    if visible is None:
-        # A fresh account would otherwise land on an empty dashboard.
-        from evariste.services.example_project import ensure_example_project
-        ensure_example_project(store, tenant.id)
+    if is_local_mode():
+        ensure_local_project(store)
+    else:
+        ensure_example_project(store)
+    savings = store.savings.totals_by_project()
     return [
         ProjectListItem(**row, savings=ProjectSavings(**savings.get(row["id"], {})))
-        for row in store.projects.list(tenant.id)
-        if visible is None or row["id"] in visible
+        for row in store.projects.list()
     ]
 
 
 @router.get("/developments", response_model=List[Development])
 def list_developments(
     limit: int = 8,
-    auth: Tuple[Tenant, Optional[str]] = Depends(_user_dep),
     store: Store = Depends(_get_store),
 ) -> List[Development]:
-    """Newest code changes across the account's projects, scan by scan."""
+    """Newest code changes across projects, scan by scan."""
     from evariste.graph.diff import cached_diff, is_empty
-    from evariste.services.teams import visible_project_ids
 
-    tenant, user_id = auth
-    visible = visible_project_ids(store, tenant.id, user_id)
     out: List[Development] = []
-    for row in store.projects.list(tenant.id):
-        if visible is not None and row["id"] not in visible:
-            continue
-        snaps = store.snapshots.for_stream(tenant.id, project_stream(row["id"]), limit=6)
+    for row in store.projects.list():
+        snaps = store.snapshots.for_stream(project_stream(row["id"]), limit=6)
         for new, old in zip(snaps, snaps[1:]):
-            diff = cached_diff(store, tenant.id, old.version, new.version)
+            diff = cached_diff(store, old.version, new.version)
             if diff is None or is_empty(diff):
                 continue
             out.append(Development(
@@ -106,26 +76,22 @@ def list_developments(
 def get_savings_history(
     days: int = Query(default=30, ge=1, le=180),
     project_id: Optional[str] = None,
-    auth: Tuple[Tenant, Optional[str]] = Depends(_user_dep),
     store: Store = Depends(_get_store),
 ) -> SavingsHistory:
-    """Daily graph savings next to what the same turns would have cost opening files, plus the memories and snapshots the."""
-    tenant, _ = auth
-    return savings_history(store, tenant.id, days=days, project_id=project_id)
+    """Daily graph savings next to what the same turns would have cost opening files."""
+    return savings_history(store, days=days, project_id=project_id)
 
 
 @router.get("/projects/{project_id}/savings/log", response_model=List[SavingsLogRow])
 def project_savings_log(
     project_id: str,
     limit: int = 50,
-    auth: Tuple[Tenant, Optional[str]] = Depends(_user_dep),
     store: Store = Depends(_get_store),
 ) -> List[SavingsLogRow]:
     """Per-turn ledger of what the graph saved."""
-    tenant, _ = auth
-    if store.projects.get(tenant.id, project_id) is None:
+    if store.projects.get(project_id) is None:
         raise HTTPException(status_code=404, detail="project not found")
-    rows = store.savings.list(tenant.id, project_id, limit=max(1, min(limit, 200)))
+    rows = store.savings.list(project_id, limit=max(1, min(limit, 200)))
     return [SavingsLogRow(**{k: v for k, v in r.to_dict().items()
                              if k in SavingsLogRow.model_fields}) for r in rows]
 
@@ -133,24 +99,15 @@ def project_savings_log(
 @router.post("/projects", response_model=ProjectRead, status_code=201)
 def create_project(
     body: ProjectCreate,
-    auth: Tuple[Tenant, Optional[str]] = Depends(_user_dep),
     store: Store = Depends(_get_store),
 ) -> ProjectRead:
-    tenant, _user_id = auth
-    from evariste.auth.tenancy import local_mode_enabled
-    from evariste.services.teams import require_owner
-
-    if local_mode_enabled():
-        existing = [p for p in store.projects.list(tenant.id) if p.get("kind") != "example"]
-        if existing:
-            raise HTTPException(
-                status_code=403,
-                detail="Local mode runs a single project workspace. Attach repositories inside your workspace instead of creating multiple projects.",
-            )
-    require_owner(store, tenant.id, _user_id)
+    if is_local_mode():
+        raise HTTPException(
+            status_code=403,
+            detail="Local mode runs as a single-project workspace",
+        )
     try:
         project = store.projects.create(
-            tenant_id=tenant.id,
             name=body.name,
             description=body.description,
         )
@@ -172,15 +129,13 @@ def create_project(
 @router.get("/projects/{project_id}", response_model=ProjectDetail)
 def get_project(
     project_id: str,
-    auth: Tuple[Tenant, Optional[str]] = Depends(_user_dep),
     store: Store = Depends(_get_store),
 ) -> ProjectDetail:
-    tenant, _ = auth
-    project = store.projects.get(tenant.id, project_id)
+    project = store.projects.get(project_id)
     if project is None:
         raise HTTPException(status_code=404, detail="project not found")
-    repos = store.repos.list_for_project(tenant.id, project_id)
-    totals = store.savings.totals(tenant.id, project_id)
+    repos = store.repos.list_for_project(project_id)
+    totals = store.savings.totals(project_id)
     return ProjectDetail(
         id=project.id,
         name=project.name,
@@ -198,12 +153,8 @@ def get_project(
 def patch_project(
     project_id: str,
     body: ProjectPatch,
-    auth: Tuple[Tenant, Optional[str]] = Depends(_user_dep),
     store: Store = Depends(_get_store),
 ) -> ProjectRead:
-    tenant, user_id = auth
-    from evariste.services.teams import require_owner
-    require_owner(store, tenant.id, user_id)
     patch_data = body.model_dump(exclude_unset=True)
     if not patch_data:
         raise HTTPException(
@@ -211,16 +162,14 @@ def patch_project(
             detail="provide name and/or description",
         )
     try:
-        project = store.projects.update(
-            tenant.id, project_id, **patch_data,
-        )
+        project = store.projects.update(project_id, **patch_data)
     except IntegrityError:
         raise HTTPException(
             status_code=409, detail="project name already exists",
         ) from None
     if project is None:
         raise HTTPException(status_code=404, detail="project not found")
-    repos = store.repos.list_for_project(tenant.id, project_id)
+    repos = store.repos.list_for_project(project_id)
     return ProjectRead(
         id=project.id,
         name=project.name,
@@ -235,27 +184,16 @@ def patch_project(
 @router.delete("/projects/{project_id}")
 def delete_project(
     project_id: str,
-    auth: Tuple[Tenant, Optional[str]] = Depends(_user_dep),
     store: Store = Depends(_get_store),
 ) -> dict:
-    tenant, user_id = auth
-    from evariste.auth.tenancy import local_mode_enabled
-    from evariste.services.teams import require_owner
-
-    if local_mode_enabled():
+    if is_local_mode():
         raise HTTPException(
             status_code=403,
-            detail="Cannot delete the workspace project in single-project local mode.",
+            detail="Local mode runs as a single-project workspace",
         )
-    require_owner(store, tenant.id, user_id)
-    ok = store.projects.delete(tenant.id, project_id)
+    ok = store.projects.delete(project_id)
     if not ok:
         raise HTTPException(status_code=404, detail="project not found")
-    store.audit.record(
-        tenant_id=tenant.id, user_id=user_id,
-        event="project.delete",
-        metadata={"project_id": project_id},
-    )
     return {"ok": True}
 
 
@@ -263,30 +201,18 @@ def delete_project(
 def attach_repo(
     project_id: str,
     repo_id: str,
-    auth: Tuple[Tenant, Optional[str]] = Depends(_user_dep),
     store: Store = Depends(_get_store),
 ) -> dict:
-    tenant, user_id = auth
-    from evariste.services.teams import require_owner
-    require_owner(store, tenant.id, user_id)
-    ok = store.repos.attach(tenant.id, project_id, repo_id)
+    ok = store.repos.attach(project_id, repo_id)
     if not ok:
         raise HTTPException(
             status_code=404,
             detail="project or repo not found",
         )
-    store.audit.record(
-        tenant_id=tenant.id, user_id=user_id,
-        event="project.attach_repo",
-        metadata={"project_id": project_id, "repo_id": repo_id},
-    )
-    # The graph should include the repo as soon as it is attached.
     rescan_summary: dict = {}
     try:
         from evariste.services.scanning import rescan_project
-        result = rescan_project(
-            tenant_id=tenant.id, project_id=project_id, store=store,
-        )
+        result = rescan_project(project_id=project_id, store=store)
         rescan_summary = {
             "snapshot_version": result.snapshot_version,
             "nodes": result.nodes,
@@ -312,45 +238,29 @@ def attach_repo(
 
 @router.delete("/projects/{project_id}/repos/{repo_id}")
 def detach_repo(
-    project_id: str,  # noqa: ARG001  (kept so URL mirrors attach)
+    project_id: str,  # noqa: ARG001
     repo_id: str,
-    auth: Tuple[Tenant, Optional[str]] = Depends(_user_dep),
     store: Store = Depends(_get_store),
 ) -> dict:
-    tenant, user_id = auth
-    from evariste.services.teams import require_owner
-    require_owner(store, tenant.id, user_id)
-    ok = store.repos.detach(tenant.id, repo_id)
+    ok = store.repos.detach(repo_id)
     if not ok:
         raise HTTPException(status_code=404, detail="repo not found")
-    store.audit.record(
-        tenant_id=tenant.id, user_id=user_id,
-        event="project.detach_repo",
-        metadata={"repo_id": repo_id},
-    )
     return {"ok": True}
 
 
 @router.post("/projects/{project_id}/rescan", response_model=RescanResponse)
 def rescan_project_endpoint(
     project_id: str,
-    auth: Tuple[Tenant, Optional[str]] = Depends(_user_dep),
     store: Store = Depends(_get_store),
 ) -> RescanResponse:
-    """Clone every attached repo server-side, scan, and store a fresh tenant snapshot."""
-    tenant, _ = auth
-    project = store.projects.get(tenant.id, project_id)
+    """Scan every attached repo and store a fresh workspace snapshot."""
+    project = store.projects.get(project_id)
     if project is None:
         raise HTTPException(status_code=404, detail="project not found")
 
-    # Lazy import so ``evariste audit`` + the typecheck pass don't pay the ``static`` import cost unless the.
     from evariste.services.scanning import rescan_project
 
-    result = rescan_project(
-        tenant_id=tenant.id,
-        project_id=project_id,
-        store=store,
-    )
+    result = rescan_project(project_id=project_id, store=store)
     return RescanResponse(
         snapshot_version=result.snapshot_version,
         nodes=result.nodes,

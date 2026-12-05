@@ -18,15 +18,9 @@ _VALID_LABEL_RE = re.compile(r"^[a-z][a-z0-9_]{0,63}$")
 def tool_annotate(args: Dict[str, Any], ctx: Context) -> Dict[str, Any]:
     """Persist one agent-authored annotation against a graph node OR directed edge."""
     if ctx.annotation_writer is None:
-        raise ValueError(
-            "annotation persistence not configured (single-tenant "
-            "or dev deployment); the gateway must wire "
-            "Store.put_annotations into register_ws_route's "
-            "annotation_writer parameter")
-    if ctx.snapshot_version is None or ctx.tenant_id is None:
-        raise ValueError(
-            "no active snapshot bound to this connection — "
-            "annotations require a tenant + version context")
+        raise ValueError("annotation persistence not configured")
+    if ctx.snapshot_version is None:
+        raise ValueError("no active snapshot bound to this connection")
 
     # --- shared field validation ---------------------------------
     source_node = ensure_node(args["id"])
@@ -73,7 +67,7 @@ def tool_annotate(args: Dict[str, Any], ctx: Context) -> Dict[str, Any]:
             notes=notes,
         )
         # Writer is polymorphic — the gateway closure dispatches on isinstance(ann, EdgeAnnotation) to pick the.
-        ctx.annotation_writer(ctx.tenant_id, ctx.snapshot_version, ann)
+        ctx.annotation_writer(ctx.snapshot_version, ann)
 
         # Same-session mirror: append so a subsequent ``trace`` / ``callers`` / ``callees`` in this connection sees.
         try:
@@ -100,7 +94,7 @@ def tool_annotate(args: Dict[str, Any], ctx: Context) -> Dict[str, Any]:
         notes=notes,
     )
 
-    ctx.annotation_writer(ctx.tenant_id, ctx.snapshot_version, ann)
+    ctx.annotation_writer(ctx.snapshot_version, ann)
 
     # In-memory mirror: append so a subsequent ``inspect`` in the same connection sees the write without a.
     try:
@@ -122,16 +116,15 @@ def tool_forget(args: Dict[str, Any], ctx: Context) -> Dict[str, Any]:
     if ctx.annotation_deleter is None:
         raise ValueError(
             "annotation persistence not configured; cannot forget")
-    if ctx.snapshot_version is None or ctx.tenant_id is None:
-        raise ValueError(
-            "no active snapshot bound to this connection")
+    if ctx.snapshot_version is None:
+        raise ValueError("no active snapshot bound to this connection")
     node_id = str(args["id"])
     label = str(args.get("label", "")).strip()
     if not _VALID_LABEL_RE.match(label):
         raise ValueError(f"invalid label {label!r}")
 
     removed = bool(ctx.annotation_deleter(
-        ctx.tenant_id, ctx.snapshot_version, node_id, label, "agent",
+        ctx.snapshot_version, node_id, label, "agent",
     ))
 
     # Mirror the deletion into the in-memory index — same rationale as ``tool_annotate``.
@@ -168,8 +161,8 @@ def tool_flag(args: Dict[str, Any], ctx: Context) -> Dict[str, Any]:
         "detail": (str(args.get("detail") or "")[:2000]) or None,
         "tool": (str(args.get("tool") or "")[:40]) or None,
     }
-    if ctx.flag_writer is not None and ctx.tenant_id:
-        flag_id = ctx.flag_writer(ctx.tenant_id, ctx.stream, ctx.snapshot_version, record)
+    if ctx.flag_writer is not None:
+        flag_id = ctx.flag_writer(ctx.stream, ctx.snapshot_version, record)
         stored = "gateway"
     else:
         import time
