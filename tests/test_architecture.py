@@ -173,8 +173,8 @@ def test_dashboard_architecture_node_and_savings_log(client_and_key, tmp_path: P
     empty = client.get(f"/user/projects/{pid}/architecture", headers=_h(api_key)).json()
     assert empty["version"] is None and empty["nodes"] == []
 
-    store.snapshots.put(tid, "shop1", _scan_workspace_to_payload(_stack(tmp_path)),
-                       stream=project_stream(pid))
+    store.snapshots.put("shop1", _scan_workspace_to_payload(_stack(tmp_path)),
+                        stream=project_stream(pid))
     arch = client.get(f"/user/projects/{pid}/architecture", headers=_h(api_key)).json()
     assert arch["version"] == "shop1"
     assert {c["layer"] for c in arch["nodes"]} >= {"api", "client", "ui", "data"}
@@ -186,7 +186,7 @@ def test_dashboard_architecture_node_and_savings_log(client_and_key, tmp_path: P
     assert client.get(f"/user/projects/{pid}/node", headers=_h(api_key),
                       params={"id": "nope"}).status_code == 404
 
-    store.savings.log(tid, pid, tokens_saved=900, seconds_saved=12.5, tool_calls=4,
+    store.savings.log(pid, tokens_saved=900, seconds_saved=12.5, tool_calls=4,
                       tools={"recall": 1, "inspect": 3}, question="add a field",
                       files_changed=2, nodes_touched=5, snapshot_version="shop1")
     log = client.get(f"/user/projects/{pid}/savings/log", headers=_h(api_key)).json()

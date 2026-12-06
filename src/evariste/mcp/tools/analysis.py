@@ -15,7 +15,7 @@ def tool_arg_discrepancies(args: Dict[str, Any], ctx: Context) -> Dict[str, Any]
     findings: List[Dict[str, Any]] = []
 
     def _add(n: Node, pname: str, kind: str, annotation: Any, default: Any,
-             observed: List[Any], calls: int, detail: str, **extra: Any) -> None:
+             observed: List[Any], detail: str, **extra: Any) -> None:
         findings.append({
             "kind": kind, "id": n.id, "file": n.file, "line": n.line,
             "param": pname, "annotation": annotation, "default": default,
@@ -36,7 +36,7 @@ def tool_arg_discrepancies(args: Dict[str, Any], ctx: Context) -> Dict[str, Any]
             uniform = calls > 0 and not p.get("omitted") and not p.get("dynamic")
 
             if default is not None and uniform and calls > 1 and len(observed) == 1 and observed[0] != default:
-                _add(n, pname, "unused_default", annotation, default, observed, calls,
+                _add(n, pname, "unused_default", annotation, default, observed,
                      f"default {default} is never used; all {calls} known call site(s) pass {observed[0]}",
                      calls=calls)
                 continue
@@ -44,12 +44,12 @@ def tool_arg_discrepancies(args: Dict[str, Any], ctx: Context) -> Dict[str, Any]
                 allowed = _extract_literal_set(annotation)
                 extras = [v for v in observed if v not in allowed] if allowed is not None else []
                 if extras:
-                    _add(n, pname, "literal_mismatch", annotation, default, observed, calls,
+                    _add(n, pname, "literal_mismatch", annotation, default, observed,
                          f"caller(s) pass {extras} but annotation only allows {sorted(allowed)}",
                          extras=extras)
                     continue
             if uniform and calls > 1 and len(observed) == 1:
-                _add(n, pname, "single_value", annotation, default, observed, calls,
+                _add(n, pname, "single_value", annotation, default, observed,
                      f"all {calls} known call sites pass {observed[0]}; consider removing the parameter or inlining the value",
                      calls=calls)
 

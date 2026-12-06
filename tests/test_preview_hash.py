@@ -22,11 +22,11 @@ def test_mint_preview_hash_is_url_safe_and_stable_length() -> None:
 
 
 def test_ensure_preview_hash_persists(project) -> None:
-    client, api_key, tid, store, pid = project
-    h1 = store.projects.ensure_preview_hash(tid, pid)
-    h2 = store.projects.ensure_preview_hash(tid, pid)
+    client, api_key, _tid, store, pid = project
+    h1 = store.projects.ensure_preview_hash(pid)
+    h2 = store.projects.ensure_preview_hash(pid)
     assert h1 and h1 == h2
-    row = store.projects.get(tid, pid)
+    row = store.projects.get(pid)
     assert row is not None and row.preview_hash == h1
 
     empty = client.get(f"/user/projects/{pid}/workspace", headers=_h(api_key))
@@ -48,8 +48,8 @@ def test_unknown_preview_hash_is_404(tmp_path) -> None:
 
 
 def test_offline_permanent_link_is_503(project) -> None:
-    client, api_key, tid, store, pid = project
-    h = store.projects.ensure_preview_hash(tid, pid)
+    client, api_key, _tid, store, pid = project
+    h = store.projects.ensure_preview_hash(pid)
     app = client.app
     app.include_router(public_preview_router)
     r = client.get(f"/p/{h}/")

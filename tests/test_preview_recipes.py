@@ -111,13 +111,13 @@ def test_verify_and_persist_keeps_pinned_port(monkeypatch) -> None:
         pass
 
     monkeypatch.setattr(pr, "probe_health", lambda port, cands, timeout=90.0: "/")
-    monkeypatch.setattr(pr, "save_one", lambda store, tid, pid, repo, recipe: saved.append(recipe.port))
+    monkeypatch.setattr(pr, "save_one", lambda store, pid, repo, recipe: saved.append(recipe.port))
     recipe = pr.Recipe(
         kind="vite", role="frontend",
         cmd=["npx", "vite", "--port", "{port}"],
         health_path="/", port=19086,
     )
-    out = pr.verify_and_persist(_DummyStore(), "t1", "p1", "org/web", recipe, 19019)
+    out = pr.verify_and_persist(_DummyStore(), "p1", "org/web", recipe, 19019)
     assert out.port == 19086
     assert saved == [19086]
 

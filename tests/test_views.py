@@ -107,10 +107,10 @@ def test_a_git_change_restarts_only_the_live_apps_that_moved(tmp_path: Path, mon
     from evariste.services import preview, views
 
     restarted: list = []
-    monkeypatch.setattr(preview, "current", lambda t, p: SimpleNamespace(
+    monkeypatch.setattr(preview, "current", lambda p: SimpleNamespace(
         services=[SimpleNamespace(repo="o/api"), SimpleNamespace(repo="o/web")]))
-    monkeypatch.setattr(views, "run_live", lambda session, store, t, p, graph, repos: restarted.append(repos))
+    monkeypatch.setattr(views, "run_live", lambda session, store, p, graph, repos: restarted.append(repos))
     s = SimpleNamespace()
-    assert git_routes._restart_preview("t", "p", None, s, {}, ["o/api", "o/gone"])
+    assert git_routes._restart_preview("p", None, s, {}, ["o/api", "o/gone"])
     assert restarted == [["o/api"]]
-    assert not git_routes._restart_preview("t", "p", None, s, {}, ["o/gone"])
+    assert not git_routes._restart_preview("p", None, s, {}, ["o/gone"])

@@ -86,8 +86,8 @@ def test_the_chat_is_told_to_ask_before_a_migration_on_production() -> None:
         "summary": "Acme uses prod.", "migrations": "ask", "accounts": "", "rules": [],
         "seen": [{"service": "acme-backend", "var": "DATABASE_URL", "engine": "postgres",
                   "host": "db", "database": "acme", "kind": "production"}]})
-    store = SimpleNamespace(test_db=SimpleNamespace(get=lambda t, p: row))
-    text = de.prompt_block(store, "t", "p")
+    store = SimpleNamespace(test_db=SimpleNamespace(get=lambda p: row))
+    text = de.prompt_block(store, "p")
     assert "ask the user in this chat" in text and "acme (production)" in text
-    empty = SimpleNamespace(test_db=SimpleNamespace(get=lambda t, p: SimpleNamespace(brief=None, plan=None)))
-    assert de.prompt_block(empty, "t", "p") == ""
+    empty = SimpleNamespace(test_db=SimpleNamespace(get=lambda p: SimpleNamespace(brief=None, plan=None)))
+    assert de.prompt_block(empty, "p") == ""

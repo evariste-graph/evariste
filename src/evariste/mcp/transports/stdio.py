@@ -85,12 +85,14 @@ def serve_stdio(
         # ``annotate`` and ``forget`` persist across local stdio sessions.
         try:
             from evariste.graph.annotations import (
-                index_by_edge,
                 index_by_node,
+                index_edge_annotations_by_endpoint,
+            )
+            from evariste.graph.knowledge import local_knowledge_store
+            from evariste.scanner.engine import (
                 set_active_annotations,
                 set_active_edge_annotations,
             )
-            from evariste.graph.knowledge import local_knowledge_store
 
             local_ks = local_knowledge_store(path)
             if local_ks is not None:
@@ -104,7 +106,7 @@ def serve_stdio(
                     set_active_annotations(index_by_node(saved_anns))
                 saved_edges = local_ks.list_edge_annotations()
                 if saved_edges:
-                    set_active_edge_annotations(index_by_edge(saved_edges))
+                    set_active_edge_annotations(index_edge_annotations_by_endpoint(saved_edges))
         except Exception:
             pass
         log_stderr(f"scanned {path}: {len(current_graph().nodes)} nodes, {len(current_graph().edges)} edges")

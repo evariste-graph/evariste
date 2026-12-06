@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import hmac
 import json
 import traceback
 from contextlib import ExitStack
@@ -10,13 +11,28 @@ from typing import Any, Callable, List, Optional, Tuple
 
 from fastapi import WebSocket, WebSocketDisconnect
 
-from evariste.api.deps import check_auth_token, parse_bearer
 from evariste.graph.annotations import merge_annotations
 from evariste.mcp.constants import E_PARSE
 from evariste.mcp.context import Context, log_stderr
 from evariste.mcp.dispatch import dispatch, error_response, wire_frame
 from evariste.mcp.transports.bridge import ACTIVITY_NOTE, tool_frame
 from evariste.services.graph_load import bind_graph_memory
+
+
+def _parse_bearer(header: Optional[str]) -> Optional[str]:
+    if not header:
+        return None
+    parts = header.strip().split(None, 1)
+    if len(parts) != 2 or parts[0].lower() != "bearer":
+        return None
+    tok = parts[1].strip()
+    return tok or None
+
+
+def _check_auth_token(presented: Optional[str], required: Optional[str]) -> bool:
+    if not required:
+        return True
+    return bool(presented) and hmac.compare_digest(presented, required)
 
 
 def _frame_to_response(text: str, ctx: "Context") -> Optional[str]:
@@ -73,8 +89,8 @@ def register_ws_route(
         return merge_annotations(graph, stored), edges, used
 
     async def _mcp_ws(ws: WebSocket) -> None:
-        presented = parse_bearer(ws.headers.get("authorization", "")) or ws.query_params.get("token")
-        if not check_auth_token(presented, require_token):
+        presented = _parse_bearer(ws.headers.get("authorization", "")) or ws.query_params.get("token")
+        if not _check_auth_token(presented, require_token):
             await ws.close(code=1008, reason="unauthorized")
             return
 

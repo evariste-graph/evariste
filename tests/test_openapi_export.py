@@ -62,10 +62,9 @@ def test_frontend_scope_includes_user_and_agent_only() -> None:
 
     # Must-have (sampled; full list would be brittle on router growth).
     required = {
-        "/user/signup", "/user/login", "/user/me",
-        "/user/keys", "/user/keys/revoke",
+        "/user/health",
+        "/user/projects",
         "/user/repos", "/user/repos/{repo_id}",
-        "/user/billing/status",
         "/v1/agent/invoke-tool", "/v1/agent/turn",
     }
     missing = required - paths
@@ -257,47 +256,16 @@ def test_spec_has_openapi_version_and_components() -> None:
     assert "components" in spec and "schemas" in spec["components"]
 
 
-def test_spec_declares_bearer_security_scheme() -> None:
-    """``_inject_bearer_security`` must install a ``BearerAuth`` scheme.
-
-    Our auth deps are plain header reads rather than ``HTTPBearer()``
-    (historical: predate multi-tenancy, also serve the WS gateway).
-    So FastAPI's auto-spec misses them. We inject the scheme post-hoc
-    so openapi-ts generates a typed client that prompts the dev to
-    pass ``Authorization: Bearer <token>``."""
-    spec = emit_openapi_spec(scope="frontend")
-    schemes = spec.get("components", {}).get("securitySchemes", {})
-    assert "BearerAuth" in schemes, (
-        f"BearerAuth scheme missing; have: {sorted(schemes)}"
-    )
-    scheme = schemes["BearerAuth"]
-    assert scheme["type"] == "http"
-    assert scheme["scheme"] == "bearer"
-    assert scheme.get("bearerFormat"), "bearerFormat helps openapi-ts annotate the TS type"
-
-
-def test_protected_endpoints_require_bearer() -> None:
-    """Every non-public operation must carry ``security: [{BearerAuth: []}]``.
-
-    Picking a few load-bearing endpoints that any browser frontend
-    will certainly call — ``/user/me``, ``/user/keys``, ``/user/repos``
-    — plus ``/v1/agent/invoke-tool`` (chat). If auth signalling
-    disappears from any of these, a typed client silently drops the
-    Authorization header and users see unexplained 401s."""
+def test_local_oss_spec_has_no_auth_scheme() -> None:
+    """Local single-workspace OSS gateway exposes local endpoints without
+    a multi-tenant BearerAuth requirement."""
     spec = emit_openapi_spec(scope="frontend")
     paths = spec.get("paths", {})
-    for required_path in ("/user/me", "/user/keys", "/user/repos",
+    for required_path in ("/user/health", "/user/projects", "/user/repos",
                           "/v1/agent/invoke-tool", "/v1/agent/turn"):
         assert required_path in paths, (
             f"spec missing path {required_path!r}; test fixture out of sync?"
         )
-        for method, op in paths[required_path].items():
-            if method not in {"get", "post", "put", "patch", "delete"}:
-                continue
-            sec = op.get("security")
-            assert sec and {"BearerAuth": []} in sec, (
-                f"{method.upper()} {required_path} missing BearerAuth security"
-            )
 
 
 def test_public_endpoints_are_not_secured() -> None:

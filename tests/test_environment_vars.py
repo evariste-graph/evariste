@@ -39,14 +39,14 @@ def test_put_vars_merge() -> None:
             self.test_db = FakeTestDb()
 
     store = Store()
-    put_vars(store, "t", "p", set_vars={"ConnectionStrings__Login": "Server=x;Database=AUTHDB_TEST"})
-    put_vars(store, "t", "p", set_vars={"ConnectionStrings__Company": "Server=x;Database=TESTCOMPANY"})
+    put_vars(store, "p", set_vars={"ConnectionStrings__Login": "Server=x;Database=AUTHDB_TEST"})
+    put_vars(store, "p", set_vars={"ConnectionStrings__Company": "Server=x;Database=TESTCOMPANY"})
     from evariste.services.test_database import custom_env
-    env = custom_env(store, "t", "p")
+    env = custom_env(store, "p")
     assert env["ConnectionStrings__Login"].endswith("AUTHDB_TEST")
     assert "TESTCOMPANY" in env["ConnectionStrings__Company"]
-    put_vars(store, "t", "p", unset=["ConnectionStrings__Login"])
-    env = custom_env(store, "t", "p")
+    put_vars(store, "p", unset=["ConnectionStrings__Login"])
+    env = custom_env(store, "p")
     assert "ConnectionStrings__Login" not in env
     assert "ConnectionStrings__Company" in env
 

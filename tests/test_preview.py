@@ -57,13 +57,13 @@ def test_crashed_preview_is_not_current(tmp_path: Path) -> None:
     ))
     preview_mod._SESSIONS["dead"] = session
     try:
-        assert current("tnt", "dead") is None
-        assert failures("tnt", "dead") == [
+        assert current("dead") is None
+        assert failures("dead") == [
             "org/web: Error [ERR_MODULE_NOT_FOUND]: Cannot find package 'vite'",
         ]
     finally:
-        preview_mod._SESSIONS.pop(("tnt", "dead"), None)
-        preview_mod._FAILURES.pop(("tnt", "dead"), None)
+        preview_mod._SESSIONS.pop("dead", None)
+        preview_mod._FAILURES.pop("dead", None)
 
 
 def test_reserved_ports_are_exclusive_until_released() -> None:
@@ -380,7 +380,7 @@ def test_stop_ends_the_servers_a_watcher_started(tmp_path: Path) -> None:
     session.processes.append(proc)
     session.services.append(PreviewService(repo="o/a", kind="dotnet", port=1, pid=proc.pid, cwd="/x", cmd=[]))
     preview_mod._SESSIONS["stop"] = session
-    stop("t", "stop")
+    stop("stop")
     time.sleep(0.2)
     try:
         os.kill(child, 0)
@@ -425,13 +425,13 @@ def test_start_fills_missing_apps_after_frontend_only_run(tmp_path: Path, monkey
     kw = dict( project_id="gap", repos=repos, public_base="/live/")
     try:
         assert run(**kw, only=["o/web"]) == []
-        assert [s.repo for s in current("t", "gap").services] == ["o/web"]
+        assert [s.repo for s in current("gap").services] == ["o/web"]
         session = start(**kw)
         assert {s.repo for s in session.services} == {"o/web", "o/api"}
         assert launched.count("o/web") == 1  # web kept; only api was added
         assert launched.count("o/api") == 1
     finally:
-        stop("t", "gap")
+        stop("gap")
 
 
 def test_run_starts_or_restarts_only_the_asked_repos(tmp_path: Path, monkeypatch) -> None:
@@ -457,26 +457,26 @@ def test_run_starts_or_restarts_only_the_asked_repos(tmp_path: Path, monkeypatch
     kw = dict( project_id="run", repos=repos, public_base="/live/")
     try:
         assert run(**kw, only=["o/web"]) == []
-        assert [s.repo for s in current("t", "run").services] == ["o/web"]
+        assert [s.repo for s in current("run").services] == ["o/web"]
         # Two frontends in Live: each gets its own path, as a full start gives it.
         assert launched[0][1].startswith("/live/") and launched[0][1] != "/live/"
-        first = current("t", "run").services[0]
+        first = current("run").services[0]
 
         problems = run(**kw, only=["o/web", "o/admin", "o/docs"])
         assert len(problems) == 1 and problems[0].startswith("o/docs:")
-        services = {s.repo: s for s in current("t", "run").services}
+        services = {s.repo: s for s in current("run").services}
         assert set(services) == {"o/web", "o/admin"}
         # The restart keeps the port, so the open tab and the proxy still find it.
         assert services["o/web"].port == first.port and services["o/web"].pid != first.pid
-        assert len(current("t", "run").processes) == 2
+        assert len(current("run").processes) == 2
 
         # Stopping one app leaves the other; the last one ends the preview.
-        preview_mod.stop_apps("t", "run", ["o/web"])
-        assert [s.repo for s in current("t", "run").services] == ["o/admin"]
-        preview_mod.stop_apps("t", "run", ["o/admin"])
-        assert current("t", "run") is None
+        preview_mod.stop_apps("run", ["o/web"])
+        assert [s.repo for s in current("run").services] == ["o/admin"]
+        preview_mod.stop_apps("run", ["o/admin"])
+        assert current("run") is None
     finally:
-        stop("t", "run")
+        stop("run")
 
 
 def test_sync_after_edit_hot_reloads_source_and_restarts_on_dep_change(tmp_path: Path, monkeypatch) -> None:
@@ -508,16 +508,16 @@ def test_sync_after_edit_hot_reloads_source_and_restarts_on_dep_change(tmp_path:
     try:
         assert run( project_id="sync", repos=repos,
                    only=["o/web", "o/api"], public_base="/live/") == []
-        before = {s.repo: (s.pid, s.port) for s in current("t", "sync").services}
+        before = {s.repo: (s.pid, s.port) for s in current("sync").services}
 
         # 1. Pure source edit (like Ctrl+S): processes stay alive, routes update in place.
         restarted = sync_after_edit(
-            "t", "sync",
+            "sync",
             changed_files={"o/web": ["src/App.tsx"], "o/api": ["main.py"]},
             routes={"o/api": ["POST /auth/login", "GET /users"]},
         )
         assert restarted == 0
-        mid = {s.repo: s for s in current("t", "sync").services}
+        mid = {s.repo: s for s in current("sync").services}
         assert mid["o/web"].pid == before["o/web"][0]
         assert mid["o/api"].pid == before["o/api"][0]
         assert mid["o/api"].routes == ["POST /auth/login", "GET /users"]
@@ -525,18 +525,18 @@ def test_sync_after_edit_hot_reloads_source_and_restarts_on_dep_change(tmp_path:
 
         # 2. Dependency change in package.json: clears marker and restarts only o/web on the same port.
         restarted = sync_after_edit(
-            "t", "sync",
+            "sync",
             changed_files={"o/web": ["package.json"], "o/api": ["main.py"]},
             routes={"o/api": ["POST /auth/login", "GET /users"]},
         )
         assert restarted == 1
-        after = {s.repo: s for s in current("t", "sync").services}
+        after = {s.repo: s for s in current("sync").services}
         assert after["o/web"].pid != before["o/web"][0]
         assert after["o/web"].port == before["o/web"][1]
         assert after["o/api"].pid == before["o/api"][0]
         assert not marker.is_file()
     finally:
-        stop("t", "sync")
+        stop("sync")
 
 
 def test_routes_by_repo_groups_endpoints() -> None:
@@ -651,8 +651,8 @@ def test_start_restarts_only_the_dead_app(tmp_path: Path, monkeypatch) -> None:
     kw = dict( project_id="dead", repos=repos, public_base="/live/")
     try:
         assert run(**kw, only=["o/web", "o/api"]) == []
-        web = next(s for s in current("t", "dead").services if s.repo == "o/web")
-        api = next(s for s in current("t", "dead").services if s.repo == "o/api")
+        web = next(s for s in current("dead").services if s.repo == "o/web")
+        api = next(s for s in current("dead").services if s.repo == "o/api")
         os_kill = __import__("os").kill
         os_kill(web.pid, 9)
         __import__("time").sleep(0.05)
@@ -662,7 +662,7 @@ def test_start_restarts_only_the_dead_app(tmp_path: Path, monkeypatch) -> None:
         assert launched.count("o/api") == 1  # still the original process
         assert next(s for s in session.services if s.repo == "o/api").pid == api.pid
     finally:
-        stop("t", "dead")
+        stop("dead")
 
 
 def test_start_failure_detects_dotnet_watch_idle_after_cs_error(tmp_path: Path) -> None:
@@ -781,10 +781,10 @@ def test_reapply_env_survives_evict_port_shrinking_services(
     monkeypatch.setattr(pv, "_end", _fake_end)
     monkeypatch.setattr(pv, "_launch", _fake_launch)
     try:
-        restarted = pv.reapply_env("t_evict", "prj_evict", {"API_SECRET": "rotated"})
+        restarted = pv.reapply_env("prj_evict", {"API_SECRET": "rotated"})
         assert restarted == 2
         assert {s.repo for s in session.services} == {"o/web", "o/api"}
         assert {s.pid for s in session.services} == {51001, 51002}
     finally:
-        pv._SESSIONS.pop(("t_evict", "prj_evict"), None)
+        pv._SESSIONS.pop("prj_evict", None)
 

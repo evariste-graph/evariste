@@ -336,8 +336,8 @@ def test_rescan_incremental_writes_snapshot_per_successful_repo(
     original_put = store.snapshots.put
     writes: list = []
 
-    def _counting_put(tenant, version, payload, **kw):
-        meta = original_put(tenant, version, payload, **kw)
+    def _counting_put(version, payload, **kw):
+        meta = original_put(version, payload, **kw)
         writes.append((version, meta.nodes))
         return meta
     monkeypatch.setattr(store.snapshots, "put", _counting_put)
@@ -442,8 +442,8 @@ def test_rescan_incremental_disabled_writes_once(
     original_put = store.snapshots.put
     writes: list = []
 
-    def _counting_put(tenant, version, payload, **kw):
-        meta = original_put(tenant, version, payload, **kw)
+    def _counting_put(version, payload, **kw):
+        meta = original_put(version, payload, **kw)
         writes.append(version)
         return meta
     monkeypatch.setattr(store.snapshots, "put", _counting_put)

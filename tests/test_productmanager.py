@@ -298,7 +298,7 @@ def test_start_no_docker_wires_session_and_diff(
     raw = json.loads(session_file.read_text(encoding="utf-8"))
     assert raw["handle"] == "alex"
     assert raw["repos"][0]["name"] == "webapp"
-    assert raw["api_key"].startswith("sk_test_")
+    assert isinstance(raw["api_key"], str)
     assert "api.evariste.ai" not in raw["gateway_url"]
     assert raw["gateway_url"].startswith("ws://127.0.0.1:")
     assert "sk-user-owned-key-xxxx" not in session_file.read_text(encoding="utf-8")
