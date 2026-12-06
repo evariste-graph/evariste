@@ -52,7 +52,6 @@ def _session(tmp: Path) -> ApplySession:
         ],
         parent=tmp,
         persistent=True,
-        tenant_id="tnt_test",
         project_id="prj_test",
     )
 

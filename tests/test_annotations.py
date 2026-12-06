@@ -449,36 +449,31 @@ def test_inspect_attaches_node_annotations() -> None:
 
 @pytest.fixture
 def store(tmp_path):
-    """Throwaway Store on a per-test SQLite file. Same shape as the
-    fixture in :mod:`tests.test_server_store` — duplicated rather
-    than imported so this file can run standalone."""
+    """Throwaway Store on a per-test SQLite file."""
     from evariste.repositories import Store
-    s = Store(tmp_path / "tenants.db")
+    s = Store(tmp_path / "workspace.db")
     yield s
     s.close()
 
 
 @pytest.fixture
 def seeded_store(store):
-    """Store with one tenant + one graph snapshot in place — needed
-    because the ``node_annotations`` FK cascades on both tenant and
-    snapshot, so an annotation insert refuses without both rows."""
-    tenant, _raw = store.tenants.create()
+    """Store with one graph snapshot in place."""
     g = Graph()
     _add_node(g, id="app.h", label="h", kind="endpoint",
               route="GET /", file="app.py", line=1)
-    store.snapshots.put(tenant.id, "v1", g.to_dict())
-    return store, tenant
+    store.snapshots.put("v1", g.to_dict())
+    return store
 
 
 def test_store_migration_creates_node_annotations(store) -> None:
     cols = {c["name"] for c in inspect(store.db.engine).get_columns("node_annotations")}
-    assert cols == {'tenant_id', 'snapshot_ver', 'node_id', 'label', 'confidence', 'source', 'notes', 'created_at'}
+    assert cols == {'snapshot_ver', 'node_id', 'label', 'confidence', 'source', 'notes', 'created_at'}
 
 
 def test_put_get_annotations_roundtrip(seeded_store) -> None:
     """Persist a few annotations, read them back, assert equality."""
-    store, tenant = seeded_store
+    store = seeded_store
     anns = [
         Annotation(node_id="app.h", label="http_gate"),
         Annotation(node_id="app.h", label="external_io",
@@ -486,11 +481,10 @@ def test_put_get_annotations_roundtrip(seeded_store) -> None:
         Annotation(node_id="app.h", label="checked",
                    source="agent", notes="reviewed 2026-05-01"),
     ]
-    n = store.annotations.put(tenant.id, "v1", anns)
+    n = store.annotations.put("v1", anns)
     assert n == 3
 
-    loaded = store.annotations.list(tenant.id, "v1")
-    # Sort-by-(node, label, source) per docstring.
+    loaded = store.annotations.list("v1")
     assert [(a.node_id, a.label, a.source, a.notes) for a in loaded] == [
         ("app.h", "checked", "agent", "reviewed 2026-05-01"),
         ("app.h", "external_io", "detector", None),
@@ -499,77 +493,64 @@ def test_put_get_annotations_roundtrip(seeded_store) -> None:
 
 
 def test_put_annotations_is_idempotent(seeded_store) -> None:
-    """Re-inserting the same row is a no-op: same primary-key, same
-    values — the only thing that ticks is ``created_at`` (acceptable;
-    see the put_annotations docstring). Critical for the ingestion
-    hook, which fires on every snapshot upload."""
-    store, tenant = seeded_store
+    """Re-inserting the same row is a no-op."""
+    store = seeded_store
     anns = [Annotation(node_id="app.h", label="http_gate")]
-    store.annotations.put(tenant.id, "v1", anns)
-    store.annotations.put(tenant.id, "v1", anns)
-    loaded = store.annotations.list(tenant.id, "v1")
+    store.annotations.put("v1", anns)
+    store.annotations.put("v1", anns)
+    loaded = store.annotations.list("v1")
     assert len(loaded) == 1
 
 
 def test_put_empty_annotations_is_noop(seeded_store) -> None:
     """No rows, no lock acquisition, no transaction — and 0 returned."""
-    store, tenant = seeded_store
-    assert store.annotations.put(tenant.id, "v1", []) == 0
+    store = seeded_store
+    assert store.annotations.put("v1", []) == 0
 
 
 def test_delete_annotation_requires_source_match(seeded_store) -> None:
     """An agent calling ``forget`` (source='agent') must NOT remove a
-    detector-emitted row of the same (node, label). Different source
-    = different row in the composite PK; the DELETE just doesn't
-    match. Important for trust: agents can't censor detector output."""
-    store, tenant = seeded_store
-    store.annotations.put(tenant.id, "v1", [
-        Annotation(node_id="app.h", label="http_gate"),  # detector
+    detector-emitted row of the same (node, label)."""
+    store = seeded_store
+    store.annotations.put("v1", [
+        Annotation(node_id="app.h", label="http_gate"),
         Annotation(node_id="app.h", label="http_gate",
                    source="agent", notes="agent's take"),
     ])
-    removed = store.annotations.delete(
-        tenant.id, "v1", "app.h", "http_gate", "agent",
-    )
+    removed = store.annotations.delete("v1", "app.h", "http_gate", "agent")
     assert removed is True
-    # Detector row survives.
-    remaining = store.annotations.list(tenant.id, "v1")
+    remaining = store.annotations.list("v1")
     assert len(remaining) == 1
     assert remaining[0].source == "detector"
 
 
 def test_delete_annotation_no_match_returns_false(seeded_store) -> None:
-    """Deleting something that doesn't exist returns False (not raises).
-    Callers ``ok=False`` on this cleanly."""
-    store, tenant = seeded_store
-    removed = store.annotations.delete(
-        tenant.id, "v1", "app.h", "nonexistent", "agent",
-    )
+    """Deleting something that doesn't exist returns False (not raises)."""
+    store = seeded_store
+    removed = store.annotations.delete("v1", "app.h", "nonexistent", "agent")
     assert removed is False
 
 
 def test_annotation_counts(seeded_store) -> None:
     """Histogram-by-label for the ``brief`` tool. Sorted by label."""
-    store, tenant = seeded_store
-    store.annotations.put(tenant.id, "v1", [
+    store = seeded_store
+    store.annotations.put("v1", [
         Annotation(node_id="app.h", label="http_gate"),
         Annotation(node_id="app.h", label="checked", source="agent"),
         Annotation(node_id="app.x", label="http_gate"),
     ])
-    counts = store.annotations.counts(tenant.id, "v1")
+    counts = store.annotations.counts("v1")
     assert counts == {"checked": 1, "http_gate": 2}
 
 
 def test_annotations_cascade_on_snapshot_delete(seeded_store) -> None:
-    """When a snapshot is deleted, its annotations must vanish too —
-    keeping the table from growing unbounded after re-scans. The FK
-    cascade is the mechanism; this test asserts it's wired."""
-    store, tenant = seeded_store
-    store.annotations.put(tenant.id, "v1", [
+    """When a snapshot is deleted, its annotations must vanish too."""
+    store = seeded_store
+    store.annotations.put("v1", [
         Annotation(node_id="app.h", label="http_gate"),
     ])
-    assert store.snapshots.delete(tenant.id, "v1") is True
-    assert store.annotations.list(tenant.id, "v1") == []
+    assert store.snapshots.delete("v1") is True
+    assert store.annotations.list("v1") == []
 
 
 # --------------------------------------------------------------------------- #
@@ -579,14 +560,12 @@ def test_annotations_cascade_on_snapshot_delete(seeded_store) -> None:
 
 def test_store_migration_creates_edge_annotations(store) -> None:
     cols = {c["name"] for c in inspect(store.db.engine).get_columns("edge_annotations")}
-    assert cols == {'tenant_id', 'snapshot_ver', 'source_id', 'target_id', 'edge_kind', 'label', 'confidence', 'source', 'notes', 'created_at'}
+    assert cols == {'snapshot_ver', 'source_id', 'target_id', 'edge_kind', 'label', 'confidence', 'source', 'notes', 'created_at'}
 
 
 def test_put_get_edge_annotations_roundtrip(seeded_store) -> None:
-    """Persist a handful of edge annotations, read them back, assert
-    equality and sort order (source_id, target_id, edge_kind, label,
-    source)."""
-    store, tenant = seeded_store
+    """Persist a handful of edge annotations, read them back, assert equality."""
+    store = seeded_store
     anns = [
         EdgeAnnotation(
             source_id="app.h", target_id="app.db.q",
@@ -603,10 +582,10 @@ def test_put_get_edge_annotations_roundtrip(seeded_store) -> None:
             confidence=0.9,
         ),
     ]
-    n = store.annotations.put_edges(tenant.id, "v1", anns)
+    n = store.annotations.put_edges("v1", anns)
     assert n == 3
 
-    loaded = store.annotations.list_edges(tenant.id, "v1")
+    loaded = store.annotations.list_edges("v1")
     assert [
         (a.source_id, a.target_id, a.edge_kind, a.label, a.source, a.notes)
         for a in loaded
@@ -618,35 +597,31 @@ def test_put_get_edge_annotations_roundtrip(seeded_store) -> None:
 
 
 def test_put_edge_annotations_is_idempotent(seeded_store) -> None:
-    """Same PK twice collapses to one row — matches the semantics of
-    ``put_annotations``. Important if the ingestion hook ever
-    derives detector edge annotations."""
-    store, tenant = seeded_store
+    """Same PK twice collapses to one row."""
+    store = seeded_store
     anns = [EdgeAnnotation(
         source_id="app.h", target_id="app.db.q",
         edge_kind="call", label="hot_path",
     )]
-    store.annotations.put_edges(tenant.id, "v1", anns)
-    store.annotations.put_edges(tenant.id, "v1", anns)
-    assert len(store.annotations.list_edges(tenant.id, "v1")) == 1
+    store.annotations.put_edges("v1", anns)
+    store.annotations.put_edges("v1", anns)
+    assert len(store.annotations.list_edges("v1")) == 1
 
 
 def test_put_edge_annotations_empty_is_noop(seeded_store) -> None:
     """Zero rows → zero cost (no lock, no transaction)."""
-    store, tenant = seeded_store
-    assert store.annotations.put_edges(tenant.id, "v1", []) == 0
+    store = seeded_store
+    assert store.annotations.put_edges("v1", []) == 0
 
 
 def test_delete_edge_annotation_source_isolation(seeded_store) -> None:
-    """An agent retracting its own edge label must not touch a
-    detector-emitted row of the same (source, target, kind, label).
-    Different ``source`` = different PK = no match."""
-    store, tenant = seeded_store
-    store.annotations.put_edges(tenant.id, "v1", [
+    """An agent retracting its own edge label must not touch a detector row."""
+    store = seeded_store
+    store.annotations.put_edges("v1", [
         EdgeAnnotation(
             source_id="app.h", target_id="app.db.q",
             edge_kind="call", label="hot_path",
-        ),  # detector
+        ),
         EdgeAnnotation(
             source_id="app.h", target_id="app.db.q",
             edge_kind="call", label="hot_path",
@@ -654,19 +629,18 @@ def test_delete_edge_annotation_source_isolation(seeded_store) -> None:
         ),
     ])
     removed = store.annotations.delete_edge(
-        tenant.id, "v1",
-        "app.h", "app.db.q", "call", "hot_path", "agent",
+        "v1", "app.h", "app.db.q", "call", "hot_path", "agent",
     )
     assert removed is True
-    remaining = store.annotations.list_edges(tenant.id, "v1")
+    remaining = store.annotations.list_edges("v1")
     assert len(remaining) == 1
     assert remaining[0].source == "detector"
 
 
 def test_edge_annotation_counts(seeded_store) -> None:
     """Histogram-by-label for the ``brief`` tool. Sorted by label."""
-    store, tenant = seeded_store
-    store.annotations.put_edges(tenant.id, "v1", [
+    store = seeded_store
+    store.annotations.put_edges("v1", [
         EdgeAnnotation(source_id="a", target_id="b",
                        edge_kind="call", label="hot_path"),
         EdgeAnnotation(source_id="c", target_id="d",
@@ -675,20 +649,19 @@ def test_edge_annotation_counts(seeded_store) -> None:
                        edge_kind="reads", label="checked",
                        source="agent"),
     ])
-    counts = store.annotations.edge_counts(tenant.id, "v1")
+    counts = store.annotations.edge_counts("v1")
     assert counts == {"checked": 1, "hot_path": 2}
 
 
 def test_edge_annotations_cascade_on_snapshot_delete(seeded_store) -> None:
-    """Snapshot delete must cascade through the FK, same as node
-    annotations — otherwise the table grows unbounded on rescans."""
-    store, tenant = seeded_store
-    store.annotations.put_edges(tenant.id, "v1", [
+    """Snapshot delete must cascade through the FK."""
+    store = seeded_store
+    store.annotations.put_edges("v1", [
         EdgeAnnotation(source_id="app.h", target_id="app.db.q",
                        edge_kind="call", label="hot_path"),
     ])
-    assert store.snapshots.delete(tenant.id, "v1") is True
-    assert store.annotations.list_edges(tenant.id, "v1") == []
+    assert store.snapshots.delete("v1") is True
+    assert store.annotations.list_edges("v1") == []
 
 
 def test_known_edge_kinds_covers_scanner_vocabulary() -> None:
@@ -740,7 +713,6 @@ def test_post_scan_seeds_detector_annotations(tmp_path) -> None:
 
     store = Store(tmp_path / "t.db")
     cache = GraphCache(max_entries=4)
-    tenant, raw_key = store.tenants.create()
 
     app = FastAPI()
     app.include_router(make_router(store=store, cache=cache))
@@ -758,13 +730,12 @@ def test_post_scan_seeds_detector_annotations(tmp_path) -> None:
     r = client.post(
         "/v1/scan",
         json=payload,
-        headers={"Authorization": f"Bearer {raw_key}"},
     )
     assert r.status_code == 201, r.text
     version = r.json()["version"]
 
     # The hook should have seeded one http_gate annotation.
-    persisted = store.annotations.list(tenant.id, version)
+    persisted = store.annotations.list(version)
     labels = [(a.node_id, a.label, a.source) for a in persisted]
     assert ("app.h", "http_gate", "detector") in labels
 
@@ -776,10 +747,7 @@ def test_post_scan_seeds_detector_annotations(tmp_path) -> None:
 
 def test_annotate_tool_persists_via_writer() -> None:
     """The ``annotate`` handler must call ``ctx.annotation_writer``
-    with the resolved (tenant, version, Annotation) triple and the
-    new row must show up in the in-memory contextvar index so a
-    subsequent ``inspect`` in the same session sees it without a
-    reconnect."""
+    with the resolved (version, Annotation) pair and mirror it in memory."""
     from evariste.mcp.context import Context
     from evariste.mcp.tools.annotations import tool_annotate
     from evariste.mcp.tools.search import tool_get_node
@@ -791,15 +759,15 @@ def test_annotate_tool_persists_via_writer() -> None:
 
     written = []
 
-    def _writer(tenant_id, version, ann):
-        written.append((tenant_id, version, ann))
+    def _writer(version, ann):
+        written.append((version, ann))
 
     g_tok = set_active_graph(g)
     a_tok = set_active_annotations({})
     try:
         ctx = Context(
             source_path=None, server_url=None, auth_token=None,
-            tenant_id="tnt_x", snapshot_version="v1",
+            snapshot_version="v1",
             annotation_writer=_writer,
         )
         out = tool_annotate({
@@ -808,8 +776,7 @@ def test_annotate_tool_persists_via_writer() -> None:
         }, ctx)
         # Writer was called once with the right shape.
         assert len(written) == 1
-        tid, ver, ann = written[0]
-        assert tid == "tnt_x"
+        ver, ann = written[0]
         assert ver == "v1"
         assert ann.node_id == "app.h"
         assert ann.label == "checked"
@@ -826,9 +793,7 @@ def test_annotate_tool_persists_via_writer() -> None:
 
 
 def test_annotate_rejects_invalid_label() -> None:
-    """Label must match the canonical regex. ``UPPERCASE``, spaces,
-    and leading digits all fail loudly so the agent doesn't poison
-    the namespace with one-off variants."""
+    """Label must match the canonical regex."""
     from evariste.mcp.context import Context
     from evariste.mcp.tools.annotations import tool_annotate
     from evariste.graph.model import set_active_graph, reset_active_graph
@@ -839,7 +804,7 @@ def test_annotate_rejects_invalid_label() -> None:
     g_tok = set_active_graph(g)
     try:
         ctx = Context(
-            tenant_id="t", snapshot_version="v",
+            snapshot_version="v",
             annotation_writer=lambda *a, **kw: None,
         )
         for bad in ("Checked", "has space", "9digits", "UPPER", ""):
@@ -860,7 +825,7 @@ def test_annotate_rejects_oversized_notes() -> None:
     g_tok = set_active_graph(g)
     try:
         ctx = Context(
-            tenant_id="t", snapshot_version="v",
+            snapshot_version="v",
             annotation_writer=lambda *a, **kw: None,
         )
         with pytest.raises(ValueError, match="notes too long"):
@@ -872,20 +837,17 @@ def test_annotate_rejects_oversized_notes() -> None:
 
 
 def test_annotate_refuses_without_writer_configured() -> None:
-    """Single-tenant / dev deployments leave ``annotation_writer=None``.
-    The tool must reject with a clear error rather than silently
-    losing the write."""
+    """Deployments without an annotation_writer reject with a clear error."""
     from evariste.mcp.context import Context
     from evariste.mcp.tools.annotations import tool_annotate
 
-    ctx = Context(tenant_id="t", snapshot_version="v")
+    ctx = Context(snapshot_version="v")
     with pytest.raises(ValueError, match="not configured"):
         tool_annotate({"id": "x", "label": "y"}, ctx)
 
 
 def test_annotate_refuses_without_active_snapshot() -> None:
-    """A connection without a snapshot version bound can't write —
-    we wouldn't know what version the agent is annotating against."""
+    """A connection without a snapshot version bound can't write."""
     from evariste.mcp.context import Context
     from evariste.mcp.tools.annotations import tool_annotate
     from evariste.graph.model import set_active_graph, reset_active_graph
@@ -896,7 +858,6 @@ def test_annotate_refuses_without_active_snapshot() -> None:
     g_tok = set_active_graph(g)
     try:
         ctx = Context(
-            tenant_id="t",  # version intentionally None
             annotation_writer=lambda *a, **kw: None,
         )
         with pytest.raises(ValueError, match="no active snapshot"):
@@ -923,22 +884,22 @@ def test_forget_removes_agent_annotation_in_memory_and_via_deleter() -> None:
 
     deletes = []
 
-    def _deleter(tid, ver, node, lbl, src):
-        deletes.append((tid, ver, node, lbl, src))
+    def _deleter(ver, node, lbl, src):
+        deletes.append((ver, node, lbl, src))
         return True
 
     g_tok = set_active_graph(g)
     a_tok = set_active_annotations(seeded)
     try:
         ctx = Context(
-            tenant_id="t", snapshot_version="v",
+            snapshot_version="v",
             annotation_deleter=_deleter,
         )
         out = tool_forget({"id": "app.h", "label": "checked"}, ctx)
         assert out["ok"] is True
         assert out["removed"] is True
         # Deleter saw the right key — note source forced to "agent".
-        assert deletes == [("t", "v", "app.h", "checked", "agent")]
+        assert deletes == [("v", "app.h", "checked", "agent")]
         # Detector row survives the in-memory mirror.
         remaining = seeded["app.h"]
         assert [a.label for a in remaining] == ["http_gate"]

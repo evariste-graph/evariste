@@ -1,4 +1,4 @@
-"""A project's slice of the tenant graph, with its labels, shaped for the dashboard."""
+"""A project's slice of the workspace graph, with its labels, shaped for the dashboard."""
 
 from __future__ import annotations
 
@@ -13,10 +13,9 @@ from evariste.services.errors import NotFound
 log = logging.getLogger(__name__)
 
 
-def graph_with_memory(store: Store, tenant_id: str, project_id: str):
-    """``(graph, repo_tags, version, annotations)`` for this project, or
-    ``(None, tags, version, [])`` before the first scan."""
-    project = store.projects.get(tenant_id, project_id)
+def graph_with_memory(store: Store, project_id: str):
+    """``(graph, repo_tags, version, annotations)`` for this project, or ``(None, tags, version, [])`` before the first scan."""
+    project = store.projects.get(project_id)
     if project is None:
         raise NotFound("project not found")
     from evariste.services.example_project import resolve_view
@@ -26,26 +25,25 @@ def graph_with_memory(store: Store, tenant_id: str, project_id: str):
         graph, tags, version = example
         anns = memory_for_view(graph, stored=None, stamps_root=example_stamp_root())
         return graph, set(tags), version, anns
-    repos = store.repos.list_for_project(tenant_id, project_id)
+    repos = store.repos.list_for_project(project_id)
     tags = {r.name for r in repos}
-    meta = project_snapshot(store, tenant_id, project_id, tags)
+    meta = project_snapshot(store, project_id, tags)
     if meta is None and any(r.provider == "local" for r in repos):
         from evariste.services.scanning import rescan_project
-        rescan_project(tenant_id=tenant_id, project_id=project_id, store=store)
-        meta = project_snapshot(store, tenant_id, project_id, tags)
+        rescan_project(project_id=project_id, store=store)
+        meta = project_snapshot(store, project_id, tags)
     if meta is None:
         return None, tags, None, []
-    graph = store.snapshots.load_graph(tenant_id, meta.version)
+    graph = store.snapshots.load_graph(meta.version)
     if graph is None:
         return None, tags, meta.version, []
-    stored = store.annotations.list(tenant_id, meta.version)
+    stored = store.annotations.list(meta.version)
     return graph, tags, meta.version, memory_for_view(graph, stored=stored)
 
 
-def project_snapshot_version(store: Store, tenant_id: str, project_id: str) -> Optional[str]:
-    """Snapshot version string for ``project_id`` without deserializing the
-    graph or deriving annotations when the project stream already exists."""
-    project = store.projects.get(tenant_id, project_id)
+def project_snapshot_version(store: Store, project_id: str) -> Optional[str]:
+    """Snapshot version string for ``project_id`` without deserializing the graph."""
+    project = store.projects.get(project_id)
     if project is None:
         raise NotFound("project not found")
     from evariste.services.example_project import resolve_view
@@ -53,20 +51,14 @@ def project_snapshot_version(store: Store, tenant_id: str, project_id: str) -> O
     example = resolve_view(project)
     if example is not None:
         return example[2]
-    tags = {r.name for r in store.repos.list_for_project(tenant_id, project_id)}
-    meta = project_snapshot(store, tenant_id, project_id, tags)
+    tags = {r.name for r in store.repos.list_for_project(project_id)}
+    meta = project_snapshot(store, project_id, tags)
     return meta.version if meta is not None else None
 
 
 
 
 # How many nodes/edges we'll ship to the frontend in one payload.
-# Beyond this, we drop ``kind=call`` edges first (the chattiest
-# kind), then ``kind=contains`` nested-descendant edges, keeping
-# cross-repo + ``calls_http`` + ``endpoint`` nodes intact. The cap
-# protects the browser: react-flow's layout algorithm cost is
-# roughly quadratic in node count, so a 5k-node project would hang
-# a tab for a few seconds otherwise.
 _MAX_NODES = 1500
 _MAX_EDGES = 3000
 
@@ -83,12 +75,7 @@ def memory_for_view(
     stored: Optional[Iterable[Any]] = None,
     stamps_root: Any = None,
 ) -> List[Any]:
-    """Detector labels + store rows + local verified stamps.
-
-    Same mix MCP ``brief`` already binds. The graph page used to
-    ship nodes with no labels, so the canvas could not show the
-    memory the tools were already ranking on.
-    """
+    """Detector labels + store rows + local verified stamps."""
     from evariste.agent.recall import load_local_stamps
     from evariste.graph.annotations import merge_annotations
 
@@ -96,18 +83,16 @@ def memory_for_view(
     return merge_annotations(graph, stored, stamps)
 
 
-def project_snapshot(store: Store, tenant_id: str, project_id: str, repo_tags: set):
-    """This project's graph: its own dashboard scans first, else the
-    newest upload (any stream) that holds one of its repos. Never the
-    account's latest upload of an unrelated workspace."""
+def project_snapshot(store: Store, project_id: str, repo_tags: set):
+    """This project's graph: its own dashboard scans first, else the newest upload (any stream) that holds one of its repos."""
     meta = store.snapshots.latest(
-        tenant_id, stream=project_stream(project_id), legacy_fallback=False)
+        stream=project_stream(project_id), legacy_fallback=False)
     if meta is not None:
         return meta
     if not repo_tags:
-        return store.snapshots.latest(tenant_id)
-    for meta in store.snapshots.recent(tenant_id, limit=10):
-        graph = store.snapshots.load_graph(tenant_id, meta.version)
+        return store.snapshots.latest()
+    for meta in store.snapshots.recent(limit=10):
+        graph = store.snapshots.load_graph(meta.version)
         if graph is not None and any(
                 node.repo in repo_tags for node in graph.nodes.values()):
             return meta
@@ -121,23 +106,14 @@ def filter_and_shape(
     snapshot_version: Optional[str] = None,
     annotations: Optional[Iterable[Any]] = None,
 ) -> ProjectGraph:
-    """Project an in-memory :class:`Graph` down to the wire shape.
-
-    Factored out so :func:`project_graph` and :func:`ask_project`
-    share the same filtering pass (consistent context between the
-    pixels and the prompt).
-    """
+    """Project an in-memory :class:`Graph` down to the wire shape."""
     from evariste.graph.annotations import count_by_label, index_by_node
 
     ann_list = list(annotations or [])
     by_node = index_by_node(ann_list)
     bookmark_counts = count_by_label(ann_list)
     verified_count = int(bookmark_counts.get("verified") or 0)
-    # First pass: pick the keeper nodes. A node is kept if either
-    # (a) its ``repo`` tag is in the project set, OR (b) the
-    # project set is empty — meaning "project with no repos
-    # attached yet, show everything so the user can see what they
-    # have before they attach".
+    # First pass: pick the keeper nodes.
     show_all = not repo_tags
     kept_ids: set = set()
     kept_nodes: List[GraphNode] = []
@@ -164,11 +140,7 @@ def filter_and_shape(
             labels=sorted({a.label for a in by_node.get(node.id, [])}),
         ))
 
-    # Node cap — keep what the map draws first. The symbol board is
-    # built from ``calls_http`` pairs, so a frontend function that
-    # fetches a route must survive the cut, or every link dies with
-    # it. Then the pair's owners and direct callers, then endpoints,
-    # modules, classes, other functions, globals.
+    # Node cap — keep what the map draws first.
     if len(kept_nodes) > _MAX_NODES:
         linked: set = set()
         for edge in graph.edges:

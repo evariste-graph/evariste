@@ -1,23 +1,4 @@
-"""Product-manager sandbox — isolated branches, local Docker, never prod DB.
-
-``evariste chat pm`` is the mode a
-non-engineer cofounder can run to:
-
-1. Answer a few questions (handle, which repos, branch name).
-2. Get a dedicated ``pm/<handle>/<timestamp>`` git branch in every
-   listed repo — never ``main`` / ``production``.
-3. Bring those apps up with **Docker on this machine**, wired to a
-   **local** Postgres. Production database URLs are refused, stripped
-   from the environment, and never interpolated from a repo ``.env``.
-4. Point Évariste MCP / ``evariste chat --productmanager`` at a
-   **local** gateway whose SQLite file lives under
-   ``~/.evariste/productmanager/`` — not a production volume.
-5. Inspect modifications with ``evariste chat pm diff`` and
-   run commands with ``evariste chat pm run --repo webapp -- …``.
-
-Nothing in this module opens a network connection to
-``api.evariste.ai`` or to any host that looks like a hosted database.
-"""
+"""Product-manager sandbox — isolated branches, local Docker, never prod DB."""
 
 from __future__ import annotations
 
@@ -40,9 +21,7 @@ from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 
-# --------------------------------------------------------------------------- #
-# Constants                                                                   #
-# --------------------------------------------------------------------------- #
+# Constants
 
 # Session files live here so a sandbox can never share a tenants.db with
 # the hosted Fly volume or with a developer's ``~/.evariste/server/``.
@@ -60,9 +39,7 @@ COMPOSE_FILENAME = "compose.yml"
 GATEWAY_PID_FILENAME = "gateway.pid"
 CURSOR_COMMAND_NAME = "productmanager.md"
 
-# Branch names we will never create or check out. A product manager
-# sandbox is an isolated line of work; landing on the production
-# branch would make "see modifications" and "local docker" lie.
+# Branch names we will never create or check out.
 FORBIDDEN_BRANCHES = frozenset({
     "main", "master", "production", "prod", "release", "staging",
     "develop", "trunk",
@@ -99,9 +76,7 @@ PRODUCTION_HOST_MARKERS = (
     "app.evariste.co",
 )
 
-# Environment keys that may carry a database DSN. A sandbox child
-# process never inherits these from the PM's shell — leftover
-# ``export DATABASE_URL=postgres://prod…`` is the classic accident.
+# Environment keys that may carry a database DSN.
 DB_ENV_KEYS = frozenset({
     "DATABASE_URL", "DATABASE_URI", "DB_URL", "DB_URI", "DB_HOST",
     "POSTGRES_URL", "POSTGRES_URI", "POSTGRES_HOST", "PGHOST", "PGUSER",
@@ -204,9 +179,7 @@ If they ask to "try it against prod" or paste a production
 """
 
 
-# --------------------------------------------------------------------------- #
-# Errors + session model                                                      #
-# --------------------------------------------------------------------------- #
+# Errors + session model
 
 class SandboxError(RuntimeError):
     """User-facing failure (bad repo, production DSN, missing docker)."""
@@ -240,9 +213,8 @@ class Session:
     db_container: str = ""
     database_url_docker: str = ""
     database_url_host: str = ""
-    tenants_db: str = ""
+    workspace_db: str = ""
     api_key: str = ""
-    tenant_id: str = ""
     docker_gateway: bool = False
     evariste_root: Optional[str] = None
 
@@ -255,9 +227,7 @@ class Session:
         raise SandboxError(f"unknown repo {name!r}. Known: {known}")
 
 
-# --------------------------------------------------------------------------- #
-# Paths + persistence                                                         #
-# --------------------------------------------------------------------------- #
+# Paths + persistence
 
 def pm_home() -> Path:
     home = _default_pm_home()
@@ -303,12 +273,7 @@ def save_session(session: Session, path: Optional[Path] = None) -> Path:
 
 
 def active_sandbox_repos() -> Optional[List[Tuple[str, str]]]:
-    """Return ``[(name, path), …]`` when this process is the PM shim.
-
-    The wrapper script sets ``EVARISTE_PM_SESSION``. Regular
-    ``evariste-mcp`` (developer talking to production) does **not**
-    set it, so we never silently scan extra checkouts.
-    """
+    """Return ``[(name, path), …]`` when this process is the PM shim."""
     flagged = os.environ.get("EVARISTE_PM_SESSION")
     if not flagged:
         return None
@@ -318,16 +283,10 @@ def active_sandbox_repos() -> Optional[List[Tuple[str, str]]]:
     return [(r.name, r.path) for r in session.repos]
 
 
-# --------------------------------------------------------------------------- #
-# Safety: production DB / deploy detection                                    #
-# --------------------------------------------------------------------------- #
+# Safety: production DB / deploy detection
 
 def looks_like_production_dsn(value: str) -> bool:
-    """True if ``value`` appears to address a hosted / production DB.
-
-    Local names we allow: localhost, 127.0.0.1, ::1, docker service
-    DNS (``sandbox-db``, ``postgres``, ``db``), and unix sockets.
-    """
+    """True if ``value`` appears to address a hosted / production DB."""
     if not value:
         return False
     lower = value.strip().lower()
@@ -371,9 +330,7 @@ def scrub_db_env(env: Dict[str, str]) -> Dict[str, str]:
     return {k: v for k, v in env.items() if k.upper() not in DB_ENV_KEYS}
 
 
-# --------------------------------------------------------------------------- #
-# Git + repo resolution                                                       #
-# --------------------------------------------------------------------------- #
+# Git + repo resolution
 
 def slugify_handle(raw: str) -> str:
     s = re.sub(r"[^a-zA-Z0-9._-]+", "-", raw.strip()).strip("-._")
@@ -386,10 +343,7 @@ def default_branch_name(handle: str, now: Optional[datetime] = None) -> str:
     return f"pm/{slugify_handle(handle)}/{ts}"
 
 
-# Safe branch prefixes.  ``pm/`` for the product-manager sandbox,
-# ``evariste/`` for cross-repo workspaces created by the agent.
-# Both guarantee the branch cannot be confused with a release line
-# (``main``, ``production``, ``staging``, …).
+# Safe branch prefixes.
 ALLOWED_BRANCH_PREFIXES: Tuple[str, ...] = ("pm/", "evariste/")
 
 
@@ -476,9 +430,7 @@ def repo_modifications(repo: Path) -> Dict[str, str]:
     }
 
 
-# --------------------------------------------------------------------------- #
-# Docker compose helpers                                                      #
-# --------------------------------------------------------------------------- #
+# Docker compose helpers
 
 def docker_available() -> bool:
     return shutil.which("docker") is not None
@@ -503,11 +455,7 @@ def compose_bin() -> List[str]:
 
 
 def parse_compose_service_names(text: str) -> List[str]:
-    """Best-effort parse of ``services:`` keys without a YAML library.
-
-    Runtime prefer ``docker compose config --services``. This exists
-    so tests (and a missing docker daemon) still get an overlay.
-    """
+    """Best-effort parse of ``services:`` keys without a YAML library."""
     names: List[str] = []
     in_services = False
     services_indent: Optional[int] = None
@@ -622,8 +570,7 @@ def write_sandbox_compose(
             "    ports:",
             f'      - "{session.gateway_port}:8080"',
             "    environment:",
-            "      EVARISTE_TENANTS_DB: /data/tenants.db",
-            "      EVARISTE_PUBLIC_SIGNUP: \"1\"",
+            "      EVARISTE_DB_PATH: /data/workspace.db",
             "      EVARISTE_HOST: 0.0.0.0",
             "      EVARISTE_PORT: \"8080\"",
             "    volumes:",
@@ -652,12 +599,7 @@ def write_repo_overlay(
     session: Session,
     services: Sequence[str],
 ) -> Tuple[Path, Path]:
-    """Overlay that forces every service onto the local Postgres.
-
-    We also attach the repo compose project to the sandbox network so
-    the hostname ``sandbox-db`` resolves. The env-file is the only
-    interpolation source — the repo's own ``.env`` is never loaded.
-    """
+    """Overlay that forces every service onto the local Postgres."""
     overlay_dir = home / "overlays"
     overlay_dir.mkdir(parents=True, exist_ok=True)
     yml = overlay_dir / f"{repo.name}.yml"
@@ -724,33 +666,15 @@ def run_compose(argv: List[str], *, cwd: Optional[Path] = None) -> None:
         )
 
 
-# --------------------------------------------------------------------------- #
-# Local gateway (isolated SQLite — never the Fly volume)                      #
-# --------------------------------------------------------------------------- #
+# Local gateway (isolated SQLite — never the Fly volume)
 
-def mint_local_tenant(tenants_db: Path, handle: str) -> Tuple[str, str]:
-    """Create a **test** key in the sandbox SQLite file.
-
-    ``live_key=False`` issues ``sk_test_…`` so this key is greppable
-    as non-production. The file is under ``pm_home()``, not
-    ``~/.evariste/server/tenants.db``.
-    """
+def init_local_store(workspace_db: Path) -> None:
+    """Initialize the isolated sandbox SQLite workspace database."""
     from evariste.repositories import Store
 
-    tenants_db.parent.mkdir(parents=True, exist_ok=True)
-    store = Store(tenants_db)
-    try:
-        tenant, raw = store.tenants.create(
-            plan="dev",
-            sub_status="active",
-            key_label=f"pm-{handle}",
-            live_key=False,
-            display_name=f"productmanager:{handle}",
-            email=f"{handle}@sandbox.evariste.local",
-        )
-        return tenant.id, raw
-    finally:
-        store.close()
+    workspace_db.parent.mkdir(parents=True, exist_ok=True)
+    store = Store(workspace_db)
+    store.close()
 
 
 def write_sandbox_config(
@@ -760,15 +684,7 @@ def write_sandbox_config(
     llm_api_key: Optional[str] = None,
     llm_provider: Optional[str] = None,
 ) -> Path:
-    """0600 config used only by the PM MCP wrapper.
-
-    We do **not** overwrite ``~/.evariste/config.json`` — that file
-    may point at production, and a cofounder stopping the sandbox
-    should get their previous gateway back.
-
-    ``llm_api_key`` is the user's own model key (BYOK). Évariste
-    never ships one; chat reads it from this file.
-    """
+    """0600 config used only by the PM MCP wrapper."""
     from evariste.core import config as cfg_mod
 
     cfg = cfg_mod.Config(
@@ -798,13 +714,7 @@ def write_mcp_wrapper(mcp_bin: str) -> Path:
 
 
 def write_cursor_command() -> Path:
-    """Install ``/productmanager`` for this user (all Cursor windows).
-
-    Tests set ``EVARISTE_PM_HOME`` and must not touch the real
-    ``~/.cursor/commands``. The copy into the user commands dir is
-    skipped in that case; the file still lands under the sandbox home
-    so we can assert on it.
-    """
+    """Install ``/productmanager`` for this user (all Cursor windows)."""
     dest_dir = pm_home() / "cursor-commands"
     dest_dir.mkdir(parents=True, exist_ok=True)
     dest = dest_dir / CURSOR_COMMAND_NAME
@@ -848,12 +758,7 @@ def _restore_mcp_json(repo: Path) -> None:
 
 
 def _git_exclude_cursor_dir(repo: Path) -> None:
-    """Hide sandbox MCP wiring from ``git status`` without committing.
-
-    ``.git/info/exclude`` is local-only (not shared, not committed), so
-    the PM's ``diff`` shows their code changes rather than the
-    ``.cursor/mcp.json`` we drop in.
-    """
+    """Hide sandbox MCP wiring from ``git status`` without committing."""
     exclude = repo / ".git" / "info" / "exclude"
     if not exclude.parent.is_dir():
         return
@@ -865,13 +770,7 @@ def _git_exclude_cursor_dir(repo: Path) -> None:
 
 
 def wire_repo_mcp(repo: Path, wrapper: Path) -> None:
-    """Point this checkout's Cursor MCP at the sandbox wrapper.
-
-    Cursor spawns MCP with ``cwd`` = the folder that owns
-    ``.cursor/mcp.json``. The wrapper ignores cwd and scans every
-    sandbox repo from ``EVARISTE_PM_SESSION``, so a PM can open just
-    one repo and still see the other checkouts in the graph.
-    """
+    """Point this checkout's Cursor MCP at the sandbox wrapper."""
     _backup_mcp_json(repo)
     cursor_dir = repo / ".cursor"
     cursor_dir.mkdir(parents=True, exist_ok=True)
@@ -893,21 +792,20 @@ def wire_repo_mcp(repo: Path, wrapper: Path) -> None:
     _git_exclude_cursor_dir(repo)
 
 
-def start_local_gateway(*, tenants_db: Path, port: int, host: str = "127.0.0.1") -> int:
+def start_local_gateway(*, workspace_db: Path, port: int, host: str = "127.0.0.1") -> int:
     """Spawn ``evariste-server`` against the **sandbox** SQLite file."""
     log_path = pm_home() / "gateway.log"
     log = open(log_path, "ab")  # noqa: SIM115 — kept open for the child
     env = os.environ.copy()
-    env["EVARISTE_TENANTS_DB"] = str(tenants_db)
+    env["EVARISTE_DB_PATH"] = str(workspace_db)
     env["EVARISTE_PORT"] = str(port)
     env["EVARISTE_HOST"] = host
-    env["EVARISTE_PUBLIC_SIGNUP"] = "1"
     # Never let a stray production URL leak into the child.
     env.pop("EVARISTE_SERVER_URL", None)
     cmd = [
         sys.executable, "-c",
         "from evariste.cli.main import server_main; raise SystemExit(server_main())",
-        "--tenants-db", str(tenants_db),
+        "--db", str(workspace_db),
         "--port", str(port),
         "--host", host,
     ]
@@ -966,9 +864,7 @@ def wait_http(url: str, timeout: float = 45.0) -> None:
 
 
 def resolve_mcp_bin() -> str:
-    # Pulled from config.py (not cli.py) to keep this module below
-    # cli in the import graph.  cli.py re-exports the same symbol
-    # under its old name for any lingering importers.
+    # Pulled from config.py (not cli.py) to keep this module below cli in the import graph.  cli.py re-exports.
     from evariste.core.config import resolve_evariste_mcp_binary
 
     found = resolve_evariste_mcp_binary()
@@ -980,9 +876,7 @@ def resolve_mcp_bin() -> str:
     )
 
 
-# --------------------------------------------------------------------------- #
-# Orchestration                                                               #
-# --------------------------------------------------------------------------- #
+# Orchestration
 
 def build_session(
     *,
@@ -1029,7 +923,7 @@ def build_session(
     )
     root = find_evariste_root(evariste_root)
     home = pm_home()
-    tenants_db = home / "data" / "tenants.db"
+    workspace_db = home / "data" / "workspace.db"
     return Session(
         handle=handle,
         branch=branch,
@@ -1044,7 +938,7 @@ def build_session(
         db_container=db_container,
         database_url_docker=docker_dsn,
         database_url_host=host_dsn,
-        tenants_db=str(tenants_db),
+        workspace_db=str(workspace_db),
         docker_gateway=docker_gateway,
         evariste_root=str(root) if root else None,
     )
@@ -1059,12 +953,7 @@ def apply_branches(session: Session) -> None:
 def _bring_up_sandbox_gateway(
     session: Session, home: Path, use_docker: bool,
 ) -> Optional[Path]:
-    """Write + boot the top-level PM compose (sandbox gateway + DB).
-
-    Returns the compose path when docker was activated so the caller
-    knows to iterate per-repo overlays; returns ``None`` when docker
-    is skipped (``--no-docker`` or no app containers to bring up).
-    """
+    """Write + boot the top-level PM compose (sandbox gateway + DB)."""
     want_app_docker = use_docker and any(r.compose_file for r in session.repos)
     if not (use_docker and (want_app_docker or session.docker_gateway)):
         return None
@@ -1085,12 +974,7 @@ def _bring_up_sandbox_gateway(
 def _bring_up_repo_compose(
     repo: RepoState, session: Session, home: Path,
 ) -> None:
-    """Deploy one PM-sandboxed repo via its own docker-compose overlay.
-
-    No-ops if the repo has no compose file, or if its compose file
-    advertises no parseable services — we warn once and skip. This
-    is the per-repo arm of :func:`start_sandbox`'s docker phase.
-    """
+    """Deploy one PM-sandboxed repo via its own docker-compose overlay."""
     if not repo.compose_file:
         return
     compose = Path(repo.compose_file)
@@ -1122,22 +1006,14 @@ def start_sandbox(
     llm_api_key: str,
     llm_provider: str,
 ) -> None:
-    """Boot a PM sandbox: config → repo wiring → docker → gateway.
-
-    Was one 74-LoC body with cyclomatic complexity 33.8 (the highest
-    in productmanager.py according to ``evariste audit``). Split into
-    two phase-helpers above so this function reads as a four-step
-    pipeline.
-    """
+    """Boot a PM sandbox: config → repo wiring → docker → gateway."""
     home = pm_home()
-    tenants_db = Path(session.tenants_db)
+    workspace_db = Path(session.workspace_db)
 
-    # --- Phase 1: identity & config -------------------------------- #
-    tenant_id, api_key = mint_local_tenant(tenants_db, session.handle)
-    session.tenant_id = tenant_id
-    session.api_key = api_key
+    # --- Phase 1: workspace DB & config ---------------------------- #
+    init_local_store(workspace_db)
     write_sandbox_config(
-        api_key=api_key,
+        api_key="",
         server_url=session.gateway_url,
         llm_api_key=llm_api_key,
         llm_provider=llm_provider,
@@ -1158,7 +1034,7 @@ def start_sandbox(
     # --- Phase 4: local gateway (if not dockerised) + health ------- #
     if not session.docker_gateway:
         session.gateway_pid = start_local_gateway(
-            tenants_db=tenants_db, port=session.gateway_port,
+            workspace_db=workspace_db, port=session.gateway_port,
         )
     save_session(session)
     wait_http(f"{session.gateway_http}/v1/health")
@@ -1193,11 +1069,7 @@ def stop_sandbox(session: Optional[Session] = None) -> None:
 
 
 def sandbox_child_env(session: Session) -> Dict[str, str]:
-    """Environment for a command run inside the sandbox.
-
-    Production DSNs cannot leak in: we drop every DB-related key,
-    then (if Docker Postgres is up) inject the **local** URL.
-    """
+    """Environment for a command run inside the sandbox."""
     env = scrub_db_env(dict(os.environ))
     env["EVARISTE_PM_SANDBOX"] = "1"
     env["EVARISTE_CONFIG"] = str(sandbox_config_path())
@@ -1245,8 +1117,7 @@ def format_status(session: Session) -> str:
         f"product-manager sandbox  handle={session.handle}",
         f"  branch     : {session.branch}",
         f"  gateway    : {session.gateway_http}  (local, not production)",
-        f"  tenants db : {session.tenants_db}",
-        f"  tenant     : {session.tenant_id or '(pending)'}",
+        f"  database   : {session.workspace_db}",
         "  llm        : BYOK (your key, stored locally — Évariste ships none)",
         f"  database   : 127.0.0.1:{session.db_port}  (docker postgres, local)",
         "  repos      :",
@@ -1282,9 +1153,7 @@ def format_diffs(session: Session, repo_name: Optional[str] = None) -> str:
     return "\n".join(chunks).rstrip() + "\n"
 
 
-# --------------------------------------------------------------------------- #
-# Interactive questions                                                       #
-# --------------------------------------------------------------------------- #
+# Interactive questions
 
 AskFn = Callable[[str], str]
 
@@ -1326,10 +1195,7 @@ def infer_llm_provider(key: str, explicit: Optional[str] = None) -> str:
 
 
 def llm_key_from_env(provider: Optional[str] = None) -> Tuple[Optional[str], Optional[str]]:
-    """Return ``(provider, key)`` from the user's environment, or Nones.
-
-    Order when ``provider`` is unset: OpenAI, Anthropic, Gemini.
-    """
+    """Return ``(provider, key)`` from the user's environment, or Nones."""
     candidates = [
         ("openai", os.getenv("OPENAI_API_KEY")),
         ("anthropic", os.getenv("ANTHROPIC_API_KEY")),
@@ -1405,11 +1271,7 @@ def interview(
     llm_api_key: Optional[str] = None,
     llm_provider: Optional[str] = None,
 ) -> InterviewAnswers:
-    """Ask the few questions a product manager needs to answer.
-
-    ``--yes`` plus flags skips prompts (scripts / Cursor command).
-    The LLM key is always required — Évariste never ships one.
-    """
+    """Ask the few questions a product manager needs to answer."""
     default_handle = slugify_handle(
         handle or os.environ.get("USER") or os.environ.get("USERNAME") or "pm"
     )
@@ -1457,14 +1319,10 @@ def interview(
     )
 
 
-# --------------------------------------------------------------------------- #
-# CLI                                                                         #
-# --------------------------------------------------------------------------- #
+# CLI
 
 def productmanager_main(argv: Optional[List[str]] = None) -> int:
-    # Entry point reached only via ``evariste chat pm <subcmd>`` since
-    # the Oct 2026 fold.  prog= still reads "evariste chat pm" so
-    # --help shows the exact invocation users should type.
+    # Entry point reached only via ``evariste chat pm <subcmd>`` since the Oct 2026 fold.  prog= still reads.
     parser = argparse.ArgumentParser(
         prog="evariste chat pm",
         description=(

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Any, Dict, List
+from typing import Any, Dict, Iterable, List
 
 from evariste.mcp.context import Context, clip
 from evariste.mcp.graph_ops import (
@@ -29,9 +29,7 @@ def tool_callers(args: Dict[str, Any], ctx: Context) -> Dict[str, Any]:
             "source": e.source,
             "call_lines": list(e.call_lines),
         }
-        # Attach edge annotations only when present — unannotated
-        # edges don't get an empty ``annotations: []`` field, keeps
-        # payloads small for the (common) un-annotated case.
+        # Attach edge annotations only when present — unannotated edges don't get an empty ``annotations: []``.
         edge_anns = collect_edge_annotations(e.source, target, "call")
         if edge_anns:
             entry["annotations"] = edge_anns
@@ -42,63 +40,21 @@ def tool_callers(args: Dict[str, Any], ctx: Context) -> Dict[str, Any]:
 
 
 def tool_find_call_sites(args: Dict[str, Any], ctx: Context) -> Dict[str, Any]:
-    """One-shot navigation tool for refactors: for a target function id,
-    return every call site across the project, complete with caller
-    qname, file path, line number, **and the exact line snippet**.
-
-    The motivation: a refactor agent doing "rename / change-signature /
-    add-param" needs three things per call site to drive a string-based
-    edit reliably:
-
-      1. *what file* to open,
-      2. *what line* to look at,
-      3. *the exact bytes on that line* (so its ``apply_edit``'s
-         ``old_string`` matches first try).
-
-    ``callers`` answers (1) + (2). ``get_call_sites`` answers all three
-    but only for one (source, target) edge — you need to call it 9
-    times for a function with 9 callers, and each call charges full
-    context. This tool collapses those 9 round-trips into one.
-
-    The snippet is the file's literal line content (no transform), with
-    surrounding context optionally returned via ``context_before`` /
-    ``context_after`` for cases where one line isn't enough to make
-    ``old_string`` unique (e.g. multiple identical calls in one file).
-    """
+    """One-shot navigation tool for refactors: for a target function id, return every call site across the project."""
     target = args["id"]
     ensure_node(target)
     ctx_before = max(0, min(int(args.get("context_before") or 0), 5))
     ctx_after  = max(0, min(int(args.get("context_after")  or 0), 5))
     # Slim mode (default): omit the ``caller`` qname from each entry.
-    # The qname is only needed when the agent wants to *understand the
-    # call context* — for a refactor that just rewrites every site
-    # the same way (e.g. add a kwarg), it's pure token-tax. At N=29
-    # callers, dropping ``caller`` saves ~1 KB; combined with
-    # context-on-demand it cuts the payload roughly in half.
     include_caller = bool(args.get("include_caller", False))
-    # Batching: when ``batch_by`` is set, the response is reshaped
-    # into pre-grouped buckets so the calling agent has an explicit,
-    # graph-derived schedule to follow ("one batched apply_edit turn
-    # per group"). Compared to leaving it to the model's stochastic
-    # parallel-tool heuristics, this both (a) cuts variance and (b)
-    # keeps the per-turn input bill from ballooning when the GPS
-    # response is large.
-    #   - "file": one group per file (often too granular at low N
-    #     per file, but optimal when each file holds a big chunk).
-    #   - "auto": pack files greedily into bins of ~``target_batch_size``
-    #     sites each — the recommended default for refactors at N≥10.
-    #   - None / unset: legacy flat ``sites`` list (backwards-compat).
+    # Batching: when ``batch_by`` is set, the response is reshaped into pre-grouped buckets so the calling agent.
     batch_by  = args.get("batch_by")
     target_bs = max(1, int(args.get("target_batch_size") or 10))
 
-    # Lazy-import the parser cache from source.py rather than re-reading
-    # files here — that way we share the AST/text cache and stay
-    # consistent with how get_source / call_sites work.
+    # Lazy-import the parser cache from source.py rather than re-reading files here — that way we share the.
     from evariste.scanner.source import _parse_file
 
-    # Cache the file content per path so the second-pass uniqueness
-    # check (below) doesn't re-parse: at N=33 with 13 distinct files
-    # that's 13 file reads instead of 33.
+    # Cache the file content per path so the second-pass uniqueness check (below) doesn't re-parse: at N=33 with.
     file_lines: Dict[str, List[str]] = {}
 
     def _get_lines(path: str) -> List[str]:
@@ -114,13 +70,7 @@ def tool_find_call_sites(args: Dict[str, Any], ctx: Context) -> Dict[str, Any]:
 
     out: List[Dict[str, Any]] = []
     for e in incoming_edges(target, kinds=("call",)):
-        # Collect edge annotations ONCE per edge — they describe
-        # the (caller, target) relationship, not individual lines
-        # within it. If a caller invokes ``target`` on three lines,
-        # all three sites carry the same ``annotations`` list.
-        # Looking it up once here (not inside the per-line loop)
-        # keeps the token spend linear in edge count, not line
-        # count.
+        # Collect edge annotations ONCE per edge — they describe the (caller, target) relationship, not individual.
         edge_anns = collect_edge_annotations(e.source, target, "call")
         src_node = current_graph().nodes.get(e.source)
         if src_node is None or not src_node.file:
@@ -154,31 +104,9 @@ def tool_find_call_sites(args: Dict[str, Any], ctx: Context) -> Dict[str, Any]:
                 entry["annotations"] = edge_anns
             out.append(entry)
 
-    # ── uniqueness pass: pre-compute apply_edit_old_string ──────────
-    # The whole point of the GPS rail is "give the agent the exact
-    # ``old_string`` to drop into apply_edit, with zero ambiguity." If
-    # the line snippet alone occurs once in its file we're done. If it
-    # occurs multiple times (e.g. five identical
-    # ``username = get_user_info(bearer)['usuario']`` lines in
-    # payload_builder_dian.py), we expand the window symmetrically by
-    # one line at a time until the resulting block is unique. Cap at
-    # ±5 lines because beyond that the file is suspicious and a
-    # human-driven read_file is the right escape hatch.
-    #
-    # We only run this when ``batch_by`` is set — that's the mode that
-    # promises "no read_file fallback needed." Flat mode keeps the
-    # legacy snippet contract so existing callers don't see a payload
-    # bump.
+    # uniqueness pass: pre-compute apply_edit_old_string The whole point of the GPS rail is "give the agent the.
     if batch_by:
-        # ``_parse_file`` returns lines via ``str.splitlines()`` which
-        # strips the trailing newline from every line. To mirror what
-        # apply_edit will read off disk (Path.read_text → universal
-        # newlines, i.e. ``\n`` separators), we join lines back with
-        # ``"\n"`` and use that as the search corpus. Since apply_edit
-        # itself does ``read_text(encoding="utf-8")`` the two
-        # representations are byte-for-byte equivalent on Python ≥3
-        # except for an optional final newline, which we never include
-        # in our chosen window anyway.
+        # ``_parse_file`` returns lines via ``str.splitlines()`` which strips the trailing newline from every line.
         sites_by_file: Dict[str, List[Dict[str, Any]]] = {}
         for s in out:
             f = s.get("file")
@@ -215,9 +143,7 @@ def tool_find_call_sites(args: Dict[str, Any], ctx: Context) -> Dict[str, Any]:
     if not batch_by:
         return {"id": target, "count": len(out), "sites": out}
 
-    # ── grouping: split ``out`` into pre-batched buckets ────────────
-    # First, group by file (always the natural unit — apply_edit acts
-    # on one file at a time).
+    # grouping: split ``out`` into pre-batched buckets First, group by file (always the natural unit —.
     by_file: Dict[str, List[Dict[str, Any]]] = {}
     for s in out:
         by_file.setdefault(s.get("file") or "<unknown>", []).append(s)
@@ -227,12 +153,7 @@ def tool_find_call_sites(args: Dict[str, Any], ctx: Context) -> Dict[str, Any]:
                   for f, sites in sorted(by_file.items(),
                                           key=lambda kv: -len(kv[1]))]
     else:  # "auto" (default for graph-guided batching)
-        # Greedy bin-packing, first-fit-decreasing. Sort files by site
-        # count desc, then keep filling the current bin with whole files
-        # until it hits or slightly exceeds ``target_batch_size``. We
-        # allow modest overflow rather than start a near-empty bin —
-        # one extra apply_edit in a turn is cheap; a whole extra turn
-        # of system-prompt+tool-spec re-send is not.
+        # Greedy bin-packing, first-fit-decreasing.
         files_sorted = sorted(by_file.items(), key=lambda kv: -len(kv[1]))
         groups: List[Dict[str, Any]] = []
         bin_sites: List[Dict[str, Any]] = []
@@ -316,13 +237,7 @@ def tool_neighbors(args: Dict[str, Any], ctx: Context) -> Dict[str, Any]:
 
 
 def tool_impact(args: Dict[str, Any], ctx: Context) -> Dict[str, Any]:
-    """Transitively-reverse reachable set on call edges.
-
-    Answers "if I change ``id``, who might I break?". We BFS *in* along
-    the call graph with a generous depth so a caller four levels up
-    still shows. The result is deduplicated and sorted for stable
-    output.
-    """
+    """Transitively-reverse reachable set on call edges."""
     ensure_node(args["id"])
     depth = clip(args.get("depth"), default=8, cap=20)
     max_nodes = clip(args.get("limit"), default=200)
@@ -389,11 +304,7 @@ def _single_excerpt(node_id: str, args: Dict[str, Any], ctx: Context) -> Dict[st
     g = current_graph()
     try:
         # IMPORTANT: explicitly thread the contextvar's Graph through.
-        # ``_get_source``'s default arg is the module-level singleton
-        # ``static.GRAPH`` (bound at def time), which on the multi-
-        # tenant gateway is *empty* — every per-tenant snapshot lives
-        # in the ``_active_graph`` contextvar instead.
-        payload = _get_source(node_id, graph=g)
+        payload = _get_source(node_id, graph=g, include_inspector=False)
     except KeyError:
         raise ValueError(
             f"source unavailable for {node_id!r}: node lacks file/line info "
@@ -413,10 +324,8 @@ def _single_excerpt(node_id: str, args: Dict[str, Any], ctx: Context) -> Dict[st
         payload["file"] = rel_path(payload["file"], g)
     # Drop verbose inspector-only dicts (variables, docstring duplicate, code
     # smells) from MCP excerpt responses so LLMs pay only for the source lines.
-    payload.pop("variables", None)
-    payload.pop("docstring", None)
-    payload.pop("issues", None)
-    payload.pop("code_format", None)
+    for key in ("variables", "docstring", "issues", "code_format"):
+        payload.pop(key, None)
     sig = payload.get("signature")
     if isinstance(sig, dict):
         di_params = [
@@ -437,35 +346,27 @@ def _single_excerpt(node_id: str, args: Dict[str, Any], ctx: Context) -> Dict[st
     lines = raw.split("\n")
     start_ln = int(payload.get("start_line") or 1)
     end_ln = int(payload.get("end_line") or (start_ln + len(lines) - 1))
-    req_start = args.get("start_line")
-    req_end = args.get("end_line")
-    slice_lo = 0
-    slice_hi = len(lines)
-    if req_start is not None:
-        try:
-            slice_lo = max(0, int(req_start) - start_ln)
-        except (TypeError, ValueError):
-            pass
-    if req_end is not None:
-        try:
-            slice_hi = min(len(lines), int(req_end) - start_ln + 1)
-        except (TypeError, ValueError):
-            pass
 
+    def _bound(val: Any, default: int, delta: int) -> int:
+        if val is None:
+            return default
+        try:
+            return int(val) - start_ln + delta
+        except (TypeError, ValueError):
+            return default
+
+    slice_lo = max(0, _bound(args.get("start_line"), 0, 0))
+    slice_hi = min(len(lines), _bound(args.get("end_line"), len(lines), 1))
+    eff_hi = max(slice_lo, slice_hi)
     eff_start = start_ln + slice_lo
-    eff_end = min(end_ln, start_ln + max(slice_lo, slice_hi) - 1) if slice_hi > slice_lo else eff_start
-    sliced_lines = lines[slice_lo:max(slice_lo, slice_hi)]
-    sliced_raw = "\n".join(sliced_lines)
+    eff_end = min(end_ln, start_ln + eff_hi - 1) if slice_hi > slice_lo else eff_start
     full_hash = source_hash(raw)
 
     want_skeleton = (args.get("skeleton") is True) or (args.get("full") is False)
     want_mode = "skeleton" if want_skeleton else "full"
-    force = bool(args.get("force"))
 
-    # Per-session / per-turn deduplication: if the exact unchanged source
-    # covering this line range was already shown at equal-or-higher detail,
-    # return a 1-line pointer instead of re-sending kilobytes of code.
-    if not force:
+    # Per-session / per-turn deduplication: if the exact unchanged source covering this line range was already.
+    if not args.get("force"):
         prev = ctx.check_shown(
             node_id,
             start_line=eff_start,
@@ -490,71 +391,44 @@ def _single_excerpt(node_id: str, args: Dict[str, Any], ctx: Context) -> Dict[st
                 ),
             }
 
+    file_str = str(payload.get("file") or "")
+    actual_mode = "full"
     if want_skeleton:
         rows, compressed = compress_skeleton(
-            sliced_raw, file=str(payload.get("file") or ""), start_line=eff_start,
+            "\n".join(lines[slice_lo:eff_hi]), file=file_str, start_line=eff_start,
         )
         payload["code"] = "\n".join(
-            (f"{ln}\t{txt}" if ln is not None else f"…\t{txt}")
-            for ln, txt in rows
+            f"{ln if ln is not None else '…'}\t{txt}" for ln, txt in rows
         )
         actual_mode = "skeleton" if compressed else "full"
         payload["mode"] = actual_mode
-        if slice_lo > 0 or slice_hi < len(lines):
-            payload["start_line"] = eff_start
-            payload["end_line"] = eff_end
-        ctx.record_shown(
-            node_id,
-            file=str(payload.get("file") or ""),
-            start_line=eff_start,
-            end_line=eff_end,
-            mode=actual_mode,
-            source="excerpt",
-            sha1=full_hash,
-        )
-        return payload
+    else:
+        indices: Iterable[int] = range(slice_lo, eff_hi)
+        if args.get("strip_docstring"):
+            try:
+                import ast as _ast
+                for node in _ast.parse(raw).body:
+                    if isinstance(node, (_ast.FunctionDef, _ast.AsyncFunctionDef)):
+                        if (node.body and isinstance(node.body[0], _ast.Expr)
+                                and isinstance(node.body[0].value, _ast.Constant)
+                                and isinstance(node.body[0].value.value, str)):
+                            ds_start = node.body[0].lineno - 1
+                            ds_end = (node.body[0].end_lineno or ds_start + 1) - 1
+                            indices = [i for i in indices if i < ds_start or i > ds_end]
+                        break
+            except Exception:
+                pass
+        payload["code"] = "\n".join(f"{start_ln + i}\t{lines[i]}" for i in indices)
 
-    if args.get("strip_docstring"):
-        try:
-            import ast as _ast
-            tree = _ast.parse(raw)
-            for node in tree.body:
-                if isinstance(node, (_ast.FunctionDef, _ast.AsyncFunctionDef)):
-                    if (node.body and isinstance(node.body[0], _ast.Expr)
-                            and isinstance(node.body[0].value, _ast.Constant)
-                            and isinstance(node.body[0].value.value, str)):
-                        ds_start = node.body[0].lineno - 1
-                        ds_end = (node.body[0].end_lineno or ds_start + 1) - 1
-                        kept = [
-                            i for i in range(slice_lo, max(slice_lo, slice_hi))
-                            if i < ds_start or i > ds_end
-                        ]
-                        payload["code"] = "\n".join(f"{start_ln + i}\t{lines[i]}" for i in kept)
-                        ctx.record_shown(
-                            node_id,
-                            file=str(payload.get("file") or ""),
-                            start_line=eff_start,
-                            end_line=eff_end,
-                            mode="full",
-                            source="excerpt",
-                            sha1=full_hash,
-                        )
-                        return payload
-                    break
-        except Exception:
-            pass
-
-    indices = range(slice_lo, max(slice_lo, slice_hi))
-    payload["code"] = "\n".join(f"{start_ln + i}\t{lines[i]}" for i in indices)
     if slice_lo > 0 or slice_hi < len(lines):
         payload["start_line"] = eff_start
         payload["end_line"] = eff_end
     ctx.record_shown(
         node_id,
-        file=str(payload.get("file") or ""),
+        file=file_str,
         start_line=eff_start,
         end_line=eff_end,
-        mode="full",
+        mode=actual_mode,
         source="excerpt",
         sha1=full_hash,
     )
@@ -600,10 +474,7 @@ def tool_get_call_sites(args: Dict[str, Any], ctx: Context) -> Dict[str, Any]:
     target = args["target"]
     ensure_node(source)
     try:
-        # Same contextvar fix as ``tool_get_source`` — without
-        # explicitly passing the active Graph, ``call_sites`` looks
-        # at the empty module-level GRAPH on the multi-tenant
-        # gateway and reports "no edge" for every call.
+        # Same contextvar fix as ``tool_get_source`` — without explicitly passing the active Graph, ``call_sites``.
         return _call_sites(source, target, graph=current_graph())
     except KeyError:
         raise ValueError(f"no edge from {source!r} to {target!r}")

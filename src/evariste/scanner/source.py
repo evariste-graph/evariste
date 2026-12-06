@@ -1,48 +1,21 @@
-"""Per-symbol source inspection.
-
-Given a node id from the static graph, produce:
-
-* the **source text** of the function (or class) — so the UI can show
-  "the script on the right" when a node is clicked;
-* its **signature** — parameters with type hints, defaults, and any
-  ``Depends(...)`` wrappers (FastAPI DI detection);
-* a list of **issues** — lightweight code-smell checks. We deliberately
-  keep this short and high-precision: we'd rather miss a problem than
-  cry wolf. (There are plenty of linters for exhaustive analysis; our
-  job here is to surface the few smells that a human reader would
-  immediately spot.)
-
-Also: :func:`call_sites` — given an edge (source → target), return the
-line numbers and the actual line of code where the call happens.
-
-All functions raise :class:`KeyError` on unknown ids rather than
-silently returning empty payloads — that way the server can turn the
-error into a clean 404.
-"""
+"""Per-symbol source inspection."""
 
 from __future__ import annotations
 
 import ast
 import functools
+import hashlib
 import re
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 from evariste.scanner.engine import GRAPH, Graph, Node, unparse_safe
 
-# --------------------------------------------------------------------------- #
-# Tiny per-file AST cache. Parsing a file is cheap but we serve this from     #
-# a web handler and users will spam clicks — caching ~matters.                #
-# --------------------------------------------------------------------------- #
+# Tiny per-file AST cache.
 
 
 def capture_sources(graph: Graph, *, max_file: int = 200_000, max_total: int = 8_000_000) -> None:
-    """Store the text of every node file that still exists on disk.
-
-    Keys are the absolute path on ``Node.file`` — the same string
-    the snapshot keeps after the clone directory is deleted. Excerpt
-    looks that string up when ``open()`` fails.
-    """
+    """Store the text of every node file that still exists on disk."""
     total = sum(len(v) for v in graph.sources.values())
     for node in graph.nodes.values():
         path = node.file
@@ -63,14 +36,17 @@ def capture_sources(graph: Graph, *, max_file: int = 200_000, max_total: int = 8
         total += len(text)
 
 
-def _load_text(node: Node, graph: Graph) -> Tuple[Optional[ast.AST], List[str]]:
-    """File bytes from disk, or from the snapshot copy.
+@functools.lru_cache(maxsize=256)
+def _parse_python_cached(text_hash: str, text: str) -> Optional[ast.Module]:
+    """Parse Python source once per unique content hash."""
+    try:
+        return ast.parse(text)
+    except SyntaxError:
+        return None
 
-    A missing path with no stored copy raises ``FileNotFoundError``
-    so the MCP layer can explain bridge mode. A non-Python file
-    (or a syntax error) still returns its lines; the tree is
-    ``None`` and the caller skips signature extraction.
-    """
+
+def _load_raw_text(node: Node, graph: Graph) -> str:
+    """Load file text from disk or snapshot copy without parsing AST."""
     text: Optional[str] = None
     if node.file and Path(node.file).is_file():
         text = Path(node.file).read_text(encoding="utf-8", errors="replace")
@@ -90,11 +66,18 @@ def _load_text(node: Node, graph: Graph) -> Tuple[Optional[ast.AST], List[str]]:
                 text = best[1]
     if text is None:
         raise FileNotFoundError(node.file or node.id)
-    try:
-        tree: Optional[ast.AST] = ast.parse(text)
-    except SyntaxError:
-        tree = None
-    return tree, text.splitlines()
+    return text
+
+
+def _load_text(node: Node, graph: Graph, *, parse_ast: bool = True) -> Tuple[Optional[ast.AST], List[str]]:
+    """File bytes from disk, or from the snapshot copy."""
+    text = _load_raw_text(node, graph)
+    lines = text.splitlines()
+    if not parse_ast or (node.file and not node.file.endswith(".py")):
+        return None, lines
+    digest = hashlib.sha1(text.encode("utf-8", errors="replace")).hexdigest()
+    tree = _parse_python_cached(digest, text)
+    return tree, lines
 
 
 @functools.lru_cache(maxsize=256)
@@ -104,8 +87,7 @@ def _parse_file(path: str) -> Tuple[ast.Module, List[str]]:
 
 
 def _find_def(tree: ast.Module, qname: str, module_qname: str) -> Optional[ast.AST]:
-    """Walk the AST looking for the FunctionDef / ClassDef whose fully-qualified
-    name (relative to the file's module) matches ``qname``."""
+    """Walk the AST looking for the FunctionDef / ClassDef whose fully-qualified name (relative to the file's module)."""
     wanted = qname
     if not wanted.startswith(module_qname + "."):
         return None
@@ -117,9 +99,7 @@ def _find_def(tree: ast.Module, qname: str, module_qname: str) -> Optional[ast.A
                 here = prefix + [node.name]
                 if here == rel:
                     return node
-                # Only recurse into classes — nested functions get flattened
-                # in the static graph using their enclosing-scope chain, and
-                # handling them here would complicate matching.
+                # Only recurse into classes — nested functions get flattened in the static graph using their enclosing-scope.
                 if isinstance(node, ast.ClassDef):
                     found = walk(node.body, here)
                     if found is not None:
@@ -129,30 +109,53 @@ def _find_def(tree: ast.Module, qname: str, module_qname: str) -> Optional[ast.A
     return walk(tree.body, [])
 
 
-# --------------------------------------------------------------------------- #
-# Public: source & signature                                                  #
-# --------------------------------------------------------------------------- #
+# Public: source & signature
 
 
-def get_source(node_id: str, *, graph: Graph = GRAPH) -> Dict[str, Any]:
-    """Return source text + signature + issues for a given node id."""
+def get_source(
+    node_id: str,
+    *,
+    graph: Graph = GRAPH,
+    include_inspector: bool = True,
+) -> Dict[str, Any]:
+    """Return source text + signature + (optionally) inspector issues/variables."""
     node = graph.nodes.get(node_id)
     if node is None or node.file is None or node.line is None:
         raise KeyError(node_id)
 
-    tree, lines = _load_text(node, graph)
+    is_python = bool(node.file and node.file.endswith(".py"))
+    start = node.line
+    end = node.end_line or start
 
-    # Module qname = node id without the trailing symbols that belong to
-    # Class/function scopes. We derive it from the Node chain we built
-    # during the scan: walk up through ``parent`` until we hit a module.
+    if not include_inspector and not is_python:
+        raw_text = _load_raw_text(node, graph)
+        if (
+            node.start_byte is not None
+            and node.end_byte is not None
+            and 0 <= node.start_byte < node.end_byte
+        ):
+            raw_bytes = raw_text.encode("utf-8", errors="replace")
+            if node.end_byte <= len(raw_bytes):
+                # Align to full start line so line numbering stays exact.
+                line_start = raw_bytes.rfind(b"\n", 0, node.start_byte) + 1
+                code = raw_bytes[line_start:node.end_byte].decode("utf-8", errors="replace")
+            else:
+                lines = raw_text.splitlines()
+                code = "\n".join(lines[start - 1:end])
+        else:
+            lines = raw_text.splitlines()
+            code = "\n".join(lines[start - 1:end])
+        tree = None
+        lines = []
+    else:
+        tree, lines = _load_text(node, graph, parse_ast=is_python)
+        code = "\n".join(lines[start - 1:end])
+
+    # Module qname = node id without the trailing symbols that belong to Class/function scopes.
     module_qname = _module_of(graph, node)
     def_node = None
     if isinstance(tree, ast.Module) and module_qname:
         def_node = _find_def(tree, node_id, module_qname)
-
-    start = node.line
-    end = node.end_line or start
-    code = "\n".join(lines[start - 1:end])
 
     payload: Dict[str, Any] = {
         "id": node.id,
@@ -165,33 +168,28 @@ def get_source(node_id: str, *, graph: Graph = GRAPH) -> Dict[str, Any]:
         "docstring": None,
         "issues": [],
     }
+    if node.ast_kind:
+        payload["ast_kind"] = node.ast_kind
+    if node.ast_path:
+        payload["ast_path"] = node.ast_path
+    if node.start_byte is not None and node.end_byte is not None:
+        payload["start_byte"] = node.start_byte
+        payload["end_byte"] = node.end_byte
 
     if isinstance(def_node, (ast.FunctionDef, ast.AsyncFunctionDef)):
         sig = _signature(def_node)
-        # Transitive DI chain resolution. A ``Depends(X)`` param means
-        # FastAPI will call X to produce the value; X may itself have
-        # ``Depends(Y)`` params. Walking this chain lets the UI show
-        # ``db: Depends(get_db) ← Depends(get_engine) ← Depends(cfg)``
-        # so the user sees exactly what's being wired in.
         _resolve_di_chain(sig, graph)
-        # Pydantic surface: if a param is annotated with a class we've
-        # seen as a ``BaseModel`` subclass during the scan, expose its
-        # fields in the param payload. Users asked for "the x, y, z of
-        # ``log_event(x, y, z)`` somewhere visible" — this is the
-        # static-truth version of that (the runtime-truth version is
-        # the ``liveArgs`` display the frontend already does).
         _attach_pydantic_fields(sig, graph)
         payload["signature"] = sig
-        payload["docstring"] = ast.get_docstring(def_node)
-        payload["issues"]    = _issues(def_node, lines, start, end)
-        payload["variables"] = _variables(def_node)
+        if include_inspector:
+            payload["docstring"] = ast.get_docstring(def_node)
+            payload["issues"]    = _issues(def_node, lines, start, end)
+            payload["variables"] = _variables(def_node)
     elif isinstance(def_node, ast.ClassDef):
-        # Class nodes carry their own field metadata from the scan; the
-        # server just hands it back verbatim. This makes clicking a
-        # Pydantic model class in the graph show its schema immediately,
-        # without another AST pass.
         if node.fields:
             payload["fields"] = node.fields
+    elif node.kind == "class" and node.fields:
+        payload["fields"] = node.fields
 
     return payload
 
@@ -206,21 +204,11 @@ def _module_of(graph: Graph, node: Node) -> Optional[str]:
     return None
 
 
-# --------------------------------------------------------------------------- #
-# Signature extraction                                                        #
-# --------------------------------------------------------------------------- #
+# Signature extraction
 
 
 def _signature(fn: ast.AST) -> Dict[str, Any]:
-    """Build a JSON-friendly view of a function's parameters & return type.
-
-    For each parameter we surface:
-      - name, type annotation (as text), default (as text)
-      - ``injected``: True iff the default is a call expression whose
-        function name is ``Depends``, ``Provide``, or ``Inject`` — i.e.
-        FastAPI / dependency-injector / similar patterns. Useful to
-        highlight "this value is wired in, not passed by the caller".
-    """
+    """Build a JSON-friendly view of a function's parameters & return type."""
     args = fn.args   # type: ignore[attr-defined]
     # args.defaults applies to the *trailing* positional params. Pad with
     # None on the left so indices line up with ``args.args``.
@@ -251,19 +239,7 @@ def _signature(fn: ast.AST) -> Dict[str, Any]:
 
 def _param_dict(arg: ast.arg, default: Optional[ast.AST], *,
                 keyword_only: bool = False) -> dict:
-    """Describe one parameter for the inspector.
-
-    Beyond name/type/default, we also surface dependency-injection
-    metadata when the default is a call to ``Depends`` / ``Provide``
-    / ``Inject``:
-
-      - ``injected``    : True if the param is wired by a DI framework.
-      - ``injector``    : The bare DI marker name (``Depends``, etc.).
-      - ``provider``    : The function the DI marker resolves to —
-                          e.g. ``Depends(get_db)`` -> ``"get_db"``.
-                          Lets the UI link straight to the provider's
-                          source instead of just saying "injected".
-    """
+    """Describe one parameter for the inspector."""
     injected = False
     injector: Optional[str] = None
     provider: Optional[str] = None
@@ -293,27 +269,12 @@ def _callable_name(func: ast.AST) -> Optional[str]:
     return None
 
 
-# --------------------------------------------------------------------------- #
-# Dependency-injection chain resolution                                       #
-# --------------------------------------------------------------------------- #
+# Dependency-injection chain resolution
 
 
 def _resolve_di_chain(sig: Dict[str, Any], graph: Graph,
                       *, max_depth: int = 5) -> None:
-    """Walk every injected param's provider transitively, in-place.
-
-    For each ``Depends(X)`` param, we look up ``X`` in the static
-    graph, parse *its* signature, and repeat on any of its own DI
-    params. Result is attached as ``param["di_chain"]`` — a list of
-    ``{name, injector, provider, qname}`` dicts, inner providers first.
-
-    Safety rails:
-      * ``seen`` short-circuits cycles (``Depends(A)`` that eventually
-        loops back to A — rare but cheap to guard against).
-      * ``max_depth`` puts a hard cap so a pathological chain can't
-        eat the web handler. 5 levels is already deeper than any
-        realistic DI graph I've seen.
-    """
+    """Walk every injected param's provider transitively, in-place."""
     for param in sig.get("params", []):
         if not param.get("injected"):
             continue
@@ -328,21 +289,14 @@ def _resolve_di_chain(sig: Dict[str, Any], graph: Graph,
 def _walk_provider(provider: Optional[str], graph: Graph,
                    out: List[Dict[str, Any]], seen: set,
                    *, depth: int, max_depth: int) -> None:
-    """Resolve ``provider`` (a bare name like ``get_db``) to a graph
-    node, append a chain link, and recurse into its DI params."""
+    """Resolve ``provider`` (a bare name like ``get_db``) to a graph node, append a chain link, and recurse into its DI params."""
     if provider is None or depth >= max_depth:
         return
-    # The ``provider`` text is what ``ast.unparse`` emitted for the
-    # first arg of ``Depends(...)``. It may be a qualified name
-    # (``deps.get_db``) or a bare one; match on the trailing segment
-    # against ``Node.label``, same heuristic the frontend uses for its
-    # DI chip clicks.
+    # The ``provider`` text is what ``ast.unparse`` emitted for the first arg of ``Depends(...)``.
     tail = provider.split(".")[-1]
     hit = next((n for n in graph.nodes.values() if n.label == tail), None)
     if hit is None or hit.id in seen:
-        # Unknown provider → emit a stub link so the UI can still show
-        # "Depends(get_settings)" even if the provider isn't in the
-        # scan. Keeps the chain honest about what the code says.
+        # Unknown provider → emit a stub link so the UI can still show "Depends(get_settings)" even if the provider.
         out.append({"provider": provider, "qname": None, "injected_params": []})
         return
     seen.add(hit.id)
@@ -377,23 +331,11 @@ def _walk_provider(provider: Optional[str], graph: Graph,
                        depth=depth + 1, max_depth=max_depth)
 
 
-# --------------------------------------------------------------------------- #
-# Pydantic model attachment                                                   #
-# --------------------------------------------------------------------------- #
+# Pydantic model attachment
 
 
 def _attach_pydantic_fields(sig: Dict[str, Any], graph: Graph) -> None:
-    """For each param, if its annotation names a known Pydantic class in
-    the graph, attach that class's ``fields`` list in-place.
-
-    The match is by *label* on the annotation's head token. We unwrap
-    ``Optional[X]`` / ``List[X]`` / ``Annotated[X, ...]`` to their
-    innermost type name so ``user: Optional[User]`` still surfaces the
-    ``User`` fields. This is a purely textual heuristic — same design
-    as the DI chain resolver — but it's honest about the limit: if the
-    class isn't in the scan (external lib, dynamically generated),
-    nothing is attached and the UI falls back to the bare annotation.
-    """
+    """For each param, if its annotation names a known Pydantic class in the graph, attach that class's ``fields`` list."""
     from evariste.scanner.openapi import _inherited_fields
     classes: Dict[str, Any] = {}
     for n in graph.nodes.values():
@@ -417,10 +359,7 @@ def _attach_pydantic_fields(sig: Dict[str, Any], graph: Graph) -> None:
         sig["returns_model_qname"] = hit[0].id
 
 
-# Simple type-annotation head extractor. Walks through common wrappers
-# (``Optional``, ``List``, ``Annotated``, ``Union`` with None, …) to
-# find the innermost plain name. Falls back to the full string if the
-# parser trips — good enough for a UI heuristic.
+# Simple type-annotation head extractor.
 _WRAPPER_HEADS = {"Optional", "List", "Sequence", "Iterable",
                   "Tuple", "Set", "FrozenSet", "Annotated"}
 
@@ -455,38 +394,11 @@ def _name_of(n: ast.AST) -> Optional[str]:
     return None
 
 
-# --------------------------------------------------------------------------- #
-# Variable usage                                                              #
-# --------------------------------------------------------------------------- #
+# Variable usage
 
 
 def _variables(fn: ast.AST) -> Dict[str, Any]:
-    """Return which names a function **reads** vs **writes** vs
-    **treats as external**.
-
-    This is the "what variables does this function actually touch?"
-    answer. Three buckets the UI can render:
-
-    * ``assigned``  — names written via ``x = ...``, ``for x in ...``,
-                      ``with ... as x``, augmented assignments, etc.
-    * ``read``      — names read in ``Load`` context (deduped).
-    * ``external``  — ``read`` minus (params ∪ ``assigned``). These
-                      are the module-level / closure / builtin names
-                      the function depends on — the "globals it uses",
-                      which are often the root cause of surprising
-                      behavior in long-running services.
-
-    Call targets (``foo()``) are excluded from all three sets because
-    they're already surfaced as the graph's callee edges. We only care
-    about *data* names here, not control flow.
-
-    Implementation note: we use a single ``ast.NodeVisitor`` pass,
-    tracking depth so we don't accidentally inspect variables of
-    nested ``def``/``class`` bodies — those are separate scopes and
-    would inflate the parent's "external" list with the child's
-    locals. ``ast.walk`` doesn't give us that scope control, hence
-    the explicit visitor.
-    """
+    """Return which names a function **reads** vs **writes** vs **treats as external**."""
     params: set = set()
     args = fn.args   # type: ignore[attr-defined]
     for a in list(args.args) + list(args.kwonlyargs) + list(args.posonlyargs):
@@ -499,9 +411,7 @@ def _variables(fn: ast.AST) -> Dict[str, Any]:
     assigned: List[str] = []
     read: List[str] = []
 
-    # Call targets — if we see ``foo(...)``, the Name node for ``foo``
-    # is a Load, but we don't want to list it as a "variable". We
-    # collect Call targets first to filter them out below.
+    # Call targets — if we see ``foo(...)``, the Name node for ``foo`` is a Load, but we don't want to list it.
     call_target_nodes: set = set()
     for node in ast.walk(fn):
         if isinstance(node, ast.Call):
@@ -534,18 +444,14 @@ def _variables(fn: ast.AST) -> Dict[str, Any]:
 
     _Scanner().visit(fn)
 
-    # "external" = names read from *outside* the function's own
-    # vocabulary (params + things it assigned locally). These are the
-    # globals / closures / builtins the function is coupled to.
+    # "external" = names read from *outside* the function's own vocabulary (params + things it assigned locally).
     local_names = params | set(assigned)
     external = [n for n in read if n not in local_names]
 
     return {"assigned": assigned, "read": read, "external": external}
 
 
-# --------------------------------------------------------------------------- #
-# Code smells                                                                 #
-# --------------------------------------------------------------------------- #
+# Code smells
 
 # Keep this list *small* on purpose. Pylint/Ruff exist; our job is the
 # 20% of checks that give 80% of the "oh, that looks off" feeling.
@@ -571,8 +477,6 @@ def _issues(fn: ast.AST, lines: List[str], start: int, end: int) -> List[dict]:
             f"{body_len} lines (>{_MAX_LINES})", start))
 
     # 3) mutable default argument — a classic Python footgun.
-    #    ``args.defaults`` aligns with the *trailing* positional args,
-    #    so we left-pad with ``None`` to make the indices match.
     pos_defaults = [None] * (len(args.args) - len(args.defaults)) + list(args.defaults)
     for param_node, default in list(zip(args.args, pos_defaults)) + \
                                list(zip(args.kwonlyargs, args.kw_defaults or [])):
@@ -647,9 +551,7 @@ def _issue(kind: str, severity: str, message: str, line: int) -> dict:
     return {"kind": kind, "severity": severity, "message": message, "line": line}
 
 
-# --------------------------------------------------------------------------- #
-# Edge / call-site inspection                                                 #
-# --------------------------------------------------------------------------- #
+# Edge / call-site inspection
 
 
 def call_sites(source_id: str, target_id: str, *,

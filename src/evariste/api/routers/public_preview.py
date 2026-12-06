@@ -1,8 +1,4 @@
-"""Permanent public Live URLs: ``/p/{preview_hash}/…``.
-
-The hash is an unlisted capability token stored on the project. Anyone with
-the link can view the running preview; Launch still happens inside Évariste.
-"""
+"""Permanent public Live URLs: ``/p/{preview_hash}/…``."""
 from __future__ import annotations
 
 import asyncio
@@ -42,25 +38,23 @@ async def permanent_live_proxy(
     path: str = "",
     store: Store = Depends(_get_store),
 ):
-    """Serve Live under the project's permanent hash (no session login)."""
+    """Serve Live under the project's permanent hash."""
     def _lookup_and_start():
         proj = store.projects.get_by_preview_hash(preview_hash)
         if proj is None:
             return None, None
-        sess = preview_current(proj.tenant_id, proj.id)
+        sess = preview_current(proj.id)
         if sess is None and request.method == "GET" and not path.startswith("_api/"):
             try:
                 from evariste.services.project_graph import graph_with_memory
                 from evariste.services.repo_workspace import ensure_workspace
                 from evariste.services.views import start_live
 
-                ws = ensure_workspace(
-                    tenant_id=proj.tenant_id, project_id=proj.id, store=store,
-                )
+                ws = ensure_workspace(project_id=proj.id, store=store)
                 if ws is not None:
-                    graph, *_ = graph_with_memory(store, proj.tenant_id, proj.id)
-                    start_live(ws, store, proj.tenant_id, proj.id, graph)
-                    sess = preview_current(proj.tenant_id, proj.id)
+                    graph, *_ = graph_with_memory(store, proj.id)
+                    start_live(ws, store, proj.id, graph)
+                    sess = preview_current(proj.id)
             except Exception:
                 pass
         return proj, sess
@@ -70,12 +64,9 @@ async def permanent_live_proxy(
         raise HTTPException(status_code=404, detail="unknown preview link")
     cookie = request.cookies.get(_LIVE_COOKIE) or ""
     via_cookie = by_live_cookie(project.id, cookie) is not None
-    # Knowing the hash is enough to view (unlisted link). Mint the Live
-    # cookie on first hit so Vite's follow-up JS/CSS stay on this path.
     mint = session is not None and bool(session.auth_token) and not via_cookie
     return await serve_live_proxy(
         request,
-        tenant_id=project.tenant_id,
         project_id=project.id,
         path=path,
         via_cookie=via_cookie,

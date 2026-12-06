@@ -48,7 +48,6 @@ def test_cooling_backend_returns_response_without_raising_http_exception(monkeyp
 
     monkeypatch.setattr(pv, "_pid_alive", lambda _pid: True)
     session = pv.PreviewSession(
-        tenant_id="t_cool",
         project_id="prj_cool",
         public_base="/p/hcool/",
         services=[
@@ -63,7 +62,7 @@ def test_cooling_backend_returns_response_without_raising_http_exception(monkeyp
             ),
         ],
     )
-    pv._SESSIONS[("t_cool", "prj_cool")] = session
+    pv._SESSIONS["prj_cool"] = session
     try:
         key = w._proxy_key("prj_cool", 18080)
         w._PROXY_FAILS[key] = 1
@@ -79,7 +78,6 @@ def test_cooling_backend_returns_response_without_raising_http_exception(monkeyp
         resp = asyncio.run(
             w.serve_live_proxy(
                 req,
-                tenant_id="t_cool",
                 project_id="prj_cool",
                 path=f"{pv.API_SEGMENT}/18080/items",
                 via_cookie=True,
@@ -90,5 +88,5 @@ def test_cooling_backend_returns_response_without_raising_http_exception(monkeyp
         assert json.loads(resp.body) == {"detail": "preview upstream cooling down"}
         assert int(resp.headers["retry-after"]) >= 1
     finally:
-        pv._SESSIONS.pop(("t_cool", "prj_cool"), None)
+        pv._SESSIONS.pop("prj_cool", None)
 

@@ -1,5 +1,4 @@
-"""Pieces of a dashboard ask turn: LLM key choice, graph context, landing the
-edits, hosted billing, savings and live progress events."""
+"""Pieces of a dashboard ask turn: LLM key choice, graph context, landing the edits, hosted billing, savings and live."""
 
 from __future__ import annotations
 
@@ -88,29 +87,28 @@ class AskContext:
     file_index: List[Tuple[str, str, Optional[str]]] = field(default_factory=list)
 
 
-def load_context(store: Store, tenant_id: str, project_id: str, project: Any) -> AskContext:
-    """The project's graph (the self-scan for the example project, else its
-    latest snapshot), its memory, and a text summary for the system prompt."""
+def load_context(store: Store, project_id: str, project: Any) -> AskContext:
+    """The project's graph (the self-scan for the example project, else its latest snapshot), its memory, and a text."""
     from evariste.services.example_project import resolve_view
     from evariste.services.project_graph import (
         example_stamp_root, filter_and_shape, memory_for_view, project_snapshot,
     )
 
-    ctx = AskContext(summary=(f"No graph scan uploaded yet for tenant {tenant_id}. "
+    ctx = AskContext(summary=("No graph scan uploaded yet for this workspace. "
                               "Ask the user to run `evariste agent` on their checkout."))
-    repo_tags = {r.name for r in store.repos.list_for_project(tenant_id, project_id)}
+    repo_tags = {r.name for r in store.repos.list_for_project(project_id)}
     example = resolve_view(project)
     if example is not None:
         ctx.graph, repo_tags, ctx.version = example
         ctx.annotations = memory_for_view(ctx.graph, stored=None, stamps_root=example_stamp_root())
     else:
-        meta = project_snapshot(store, tenant_id, project_id, repo_tags)
+        meta = project_snapshot(store, project_id, repo_tags)
         if meta is not None:
-            ctx.graph = store.snapshots.load_graph(tenant_id, meta.version)
+            ctx.graph = store.snapshots.load_graph(meta.version)
             ctx.version = meta.version
             if ctx.graph is not None:
                 ctx.annotations = memory_for_view(
-                    ctx.graph, stored=store.annotations.list(tenant_id, meta.version))
+                    ctx.graph, stored=store.annotations.list(meta.version))
     if ctx.graph is not None:
         projected = filter_and_shape(ctx.graph, repo_tags, snapshot_version=ctx.version,
                                      annotations=ctx.annotations)
@@ -138,9 +136,7 @@ class TurnPlan:
 
 def plan_turn(ctx: AskContext, request: str, provider: str, chosen: str, *,
               auto_model: bool, available: Sequence[str] = ()) -> TurnPlan:
-    """Ask the graph first: the budgeted change map for the system prompt and,
-    with ``auto_model``, the model its local cost score picks. No model call;
-    a failure leaves the turn on ``chosen`` with no card."""
+    """Ask the graph first: the budgeted change map for the system prompt and, with ``auto_model``, the model its local."""
     plan = TurnPlan(model=chosen)
     if ctx.graph is None or not request.strip():
         return plan
@@ -169,8 +165,7 @@ def plan_turn(ctx: AskContext, request: str, provider: str, chosen: str, *,
 
 def system_prompt(summary: str, branch: Optional[str], mode: str = "agent",
                   change_map: str = "") -> str:
-    """Project brief, the checkout rules when the turn has a checkout (no
-    write rules in a read-only mode), then the mode's rules."""
+    """Project brief, the checkout rules when the turn has a checkout (no write rules in a read-only mode), then the mode's."""
     from evariste.agent.gps import GPS_MAPPED_RULE, GPS_RULE
 
     read_only = mode in READ_ONLY_MODES
@@ -204,10 +199,8 @@ def system_prompt(summary: str, branch: Optional[str], mode: str = "agent",
 
 def with_attachments(messages: Sequence[AskMessage], attachments: Sequence[Attachment],
                      session: Any, store: Optional[Store] = None,
-                     tenant_id: Optional[str] = None) -> Tuple[List[AskMessage], List["Media"]]:
-    """The turn's messages with the joined text files appended to the last
-    one, and the uploaded images and PDFs that go to the model beside it.
-    Checkout files are read now, on the branch the turn runs on."""
+                     ) -> Tuple[List[AskMessage], List["Media"]]:
+    """The turn's messages with the joined text files appended to the last one, and the uploaded images and PDFs that go to."""
     out = list(messages)
     if not attachments:
         return out, []
@@ -215,8 +208,8 @@ def with_attachments(messages: Sequence[AskMessage], attachments: Sequence[Attac
     from evariste.services.chat_files import load_turn_files
 
     uploads = [(a.file_id, a.name) for a in attachments if a.file_id is not None]
-    texts, media = (load_turn_files(store, tenant_id, uploads)
-                    if uploads and store is not None and tenant_id is not None else ({}, []))
+    texts, media = (load_turn_files(store, uploads)
+                    if uploads and store is not None else ({}, []))
     blocks = []
     for item in attachments:
         if item.file_id is not None:
@@ -257,18 +250,16 @@ def graph_tool_names() -> frozenset:
 
 
 class Lighter:
-    """Publish what the agent is touching so the map lights it: a file it
-    reads or edits lights that file's nodes, a graph tool lights the
-    symbol it was asked about."""
+    """Publish what the agent is touching so the map lights it: a file it reads or edits lights that file's nodes, a graph."""
 
-    def __init__(self, session: Any, tenant_id: str, project_id: str, ctx: AskContext) -> None:
+    def __init__(self, session: Any, project_id: str, ctx: AskContext) -> None:
         self._session, self._ctx = session, ctx
-        self._key = (tenant_id, project_id)
+        self._project_id = project_id
         self._checkout = _checkout(session)
 
     def file(self, tool: str, path: str) -> None:
         from evariste.services.activity import BUS, nodes_for_path
-        BUS.publish(*self._key, {
+        BUS.publish(self._project_id, {
             "type": "edit" if tool in ("write_file", "edit_file") else "focus",
             "tool": tool,
             "path": path,
@@ -286,7 +277,7 @@ class Lighter:
                 if isinstance(val, str) and val in nodes:
                     ids.append(val)
         label = args.get("label") if isinstance(args, dict) and tool == "annotate" else None
-        BUS.publish(*self._key, {
+        BUS.publish(self._project_id, {
             "type": "focus",
             "tool": tool,
             "path": ids[0] if ids else "",
@@ -297,17 +288,14 @@ class Lighter:
         })
 
 
-def file_tool_runner(session: Any, tenant_id: str, project_id: str, ctx: AskContext,
+def file_tool_runner(session: Any, project_id: str, ctx: AskContext,
                      read_only: bool = False) -> Optional[Callable[[str, Dict[str, Any]], Any]]:
-    """Run the model's file tools in the checkout, lighting each touched file's
-    nodes on the project socket; a graph tool lights the symbol it names and
-    falls through. None when the turn has no checkout; a read-only turn's
-    writes are refused."""
+    """Run the model's file tools in the checkout, lighting each touched file's nodes on the project socket; a graph tool."""
     if session is None:
         return None
     from evariste.services.apply_session import FILE_TOOL_NAMES, exec_apply_tool
 
-    light = Lighter(session, tenant_id, project_id, ctx)
+    light = Lighter(session, project_id, ctx)
     graph_tools = graph_tool_names()
 
     def run(name: str, args: Dict[str, Any]) -> Any:
@@ -353,7 +341,6 @@ def _changed_by_repo(session: Any, changes: Sequence[Dict[str, Any]]) -> Dict[st
 def _finish_land_rescan(
     session: Any,
     store: Store,
-    tenant_id: str,
     project_id: str,
     ctx: AskContext,
     landed: Landed,
@@ -371,17 +358,16 @@ def _finish_land_rescan(
         with span("evariste.ask", "rescan_workspace", incremental=bool(by_repo)):
             try:
                 meta, after = rescan_workspace(
-                    session, store, tenant_id, before=ctx.graph, changed_files=by_repo,
+                    session, store, before=ctx.graph, changed_files=by_repo,
                 )
             except TypeError:
-                # Test doubles for rescan_workspace may not accept ``changed_files``.
-                meta, after = rescan_workspace(session, store, tenant_id, before=ctx.graph)
+                meta, after = rescan_workspace(session, store, before=ctx.graph)
         landed.version = getattr(meta, "version", None) or landed.version
         for rev in landed.revisions:
             if rev.get("repo") and rev.get("sha") and landed.version:
                 try:
                     store.revisions.put(
-                        tenant_id, project_id, rev["repo"], rev["sha"],
+                        project_id, rev["repo"], rev["sha"],
                         rev.get("message") or "", landed.version,
                     )
                 except Exception:
@@ -406,7 +392,7 @@ def _finish_land_rescan(
     stamped = 0
     if landed.node_ids and note:
         stamped = _stamp_verified(
-            store, tenant_id, project_id, session, landed.node_ids, note,
+            store, project_id, session, landed.node_ids, note,
             version=landed.version or ctx.version, graph=after or ctx.graph,
         )
     try:
@@ -414,22 +400,21 @@ def _finish_land_rescan(
         from evariste.services.test_database import preview_env
         from evariste.services.views import labels, paths, start_live
 
-        # Sync any pinned Live worktree first so running dev servers see new commits.
         paths(session, "live")
-        was_running = current(tenant_id, project_id) is not None
+        was_running = current(project_id) is not None
         live_graph = after or ctx.graph
-        start_live(session, store, tenant_id, project_id, live_graph)
+        start_live(session, store, project_id, live_graph)
         if was_running:
             sync_after_edit(
-                tenant_id, project_id,
+                project_id,
                 changed_files=by_repo,
                 routes=routes_by_repo(live_graph),
                 branches=labels(session, "live"),
-                env=preview_env(store, tenant_id, project_id),
+                env=preview_env(store, project_id),
             )
     except Exception:
         log.warning("auto-start preview failed for %s", project_id, exc_info=True)
-    BUS.publish(tenant_id, project_id, {
+    BUS.publish(project_id, {
         "type": "done",
         "tool": "diff",
         "path": "",
@@ -441,11 +426,9 @@ def _finish_land_rescan(
     })
 
 
-def land_changes(session: Any, store: Store, tenant_id: str, project_id: str,
+def land_changes(session: Any, store: Store, project_id: str,
                  ctx: AskContext, messages: Sequence[Any]) -> Landed:
-    """After a turn: commit immediately and return so `/ask` answers without
-    waiting on the rescan. Persistent workspaces rescan incrementally in a
-    background thread; ephemeral test sessions finish inline."""
+    """After a turn: commit immediately and return so `/ask` answers without waiting on the rescan."""
     landed = Landed(version=ctx.version)
     if session is None:
         return landed
@@ -460,11 +443,11 @@ def land_changes(session: Any, store: Store, tenant_id: str, project_id: str,
                  if m.role == "user" and m.content.strip()), "")
     if not landed.changes:
         if landed.node_ids and note:
-            stamped = _stamp_verified(store, tenant_id, project_id, session, landed.node_ids, note,
+            stamped = _stamp_verified(store, project_id, session, landed.node_ids, note,
                                       version=landed.version or ctx.version, graph=ctx.graph)
         else:
             stamped = 0
-        BUS.publish(tenant_id, project_id, {
+        BUS.publish(project_id, {
             "type": "done",
             "tool": "diff",
             "path": "",
@@ -489,22 +472,20 @@ def land_changes(session: Any, store: Store, tenant_id: str, project_id: str,
         import threading
         threading.Thread(
             target=_finish_land_rescan,
-            args=(session, store, tenant_id, project_id, ctx, landed, touched, note),
+            args=(session, store, project_id, ctx, landed, touched, note),
             name=f"land-rescan-{project_id}",
             daemon=True,
         ).start()
         return landed
 
-    _finish_land_rescan(session, store, tenant_id, project_id, ctx, landed, touched, note)
+    _finish_land_rescan(session, store, project_id, ctx, landed, touched, note)
     return landed
 
 
-def _stamp_verified(store: Store, tenant_id: str, project_id: str, session: Any,
+def _stamp_verified(store: Store, project_id: str, session: Any,
                     node_ids: List[str], note: str, *, version: Optional[str],
                     graph: Optional[Graph]) -> int:
-    """Verified stamps on the landed nodes, in the snapshot and in each repo
-    of the checkout, so CLI recall sees dashboard memory without ``enable``.
-    Returns how many stamps were saved."""
+    """Verified stamps on the landed nodes, in the snapshot and in each repo of the checkout, so CLI recall sees dashboard."""
     if not version:
         return 0
     try:
@@ -513,7 +494,7 @@ def _stamp_verified(store: Store, tenant_id: str, project_id: str, session: Any,
         anns = stamp_verified(node_ids, notes=note, graph=graph)
         if not anns:
             return 0
-        store.annotations.put(tenant_id, version, anns)
+        store.annotations.put(version, anns)
         for repo in session.repos:
             try:
                 save_local_stamps(repo.path, anns)
@@ -526,8 +507,7 @@ def _stamp_verified(store: Store, tenant_id: str, project_id: str, session: Any,
 
 
 def usd_saved(model: str, once: int, resent: int) -> Optional[float]:
-    """The spared tokens at ``model``'s input price: the first read written to
-    the cache, each re-send read from it. None for a model with no price."""
+    """The spared tokens at ``model``'s input price: the first read written to the cache, each re-send read from it."""
     from evariste.services.pricing import CACHE_READ_RATE, CACHE_WRITE_RATE, price_for
 
     pair = price_for(model)
@@ -536,21 +516,20 @@ def usd_saved(model: str, once: int, resent: int) -> Optional[float]:
     return round((once * CACHE_WRITE_RATE + resent * CACHE_READ_RATE) * pair[0] / 1_000_000, 4)
 
 
-def record_turn(store: Store, tenant_id: str, user_id: Optional[str], project_id: str,
+def record_turn(store: Store, project_id: str,
                 body: AskRequest, tool_log: List[dict], usage_log: List[dict],
                 graph: Optional[Graph], landed: Landed, tool_rounds: int,
                 estimate: bool = False) -> Dict[str, Any]:
-    """Credit the tokens and time the graph saved, log the turn and audit it.
-    ``estimate``: the provider gave no per-request token counts (Cursor).
-    Returns the savings."""
+    """Credit the tokens and time the graph saved and log the turn."""
     from evariste.analysis.savings import credit_turn
 
+    del tool_rounds
     saved = credit_turn(tool_log, graph, usage_log, estimate=estimate)
     usd = usd_saved(body.model, saved["once_tokens"], saved["resent_tokens"])
     if usd is not None:
         saved["detail"]["usd_saved"] = usd
     if saved["tool_calls"]:
-        store.savings.add_turn(tenant_id, project_id, tokens_saved=saved["tokens_saved"],
+        store.savings.add_turn(project_id, tokens_saved=saved["tokens_saved"],
                                seconds_saved=saved["seconds_saved"],
                                tool_calls=saved["tool_calls"])
     if saved["tool_calls"] or landed.changes:
@@ -561,7 +540,7 @@ def record_turn(store: Store, tenant_id: str, user_id: Optional[str], project_id
                 tools[name] = tools.get(name, 0) + 1
         try:
             store.savings.log(
-                tenant_id, project_id,
+                project_id,
                 tokens_saved=saved["tokens_saved"], seconds_saved=saved["seconds_saved"],
                 tool_calls=saved["tool_calls"], tools=tools,
                 question=last_user_text(body.messages, None), model=body.model,
@@ -570,36 +549,23 @@ def record_turn(store: Store, tenant_id: str, user_id: Optional[str], project_id
             )
         except Exception:
             log.warning("savings log failed for %s", project_id, exc_info=True)
-    store.audit.record(
-        tenant_id=tenant_id, user_id=user_id, event="project.ask",
-        metadata={
-            "project_id": project_id,
-            "provider": body.provider,
-            "model": body.model,
-            "tool_rounds": tool_rounds,
-            "tokens_saved": saved["tokens_saved"],
-            "seconds_saved": saved["seconds_saved"],
-            "graph_calls": saved["tool_calls"],
-        },
-    )
     return saved
 
 
-def resolve_llm_key(body: AskRequest, tenant_id: str, store: Store) -> Tuple[str, bool]:
+def resolve_llm_key(body: AskRequest) -> Tuple[str, bool]:
     """The key for this turn and whether it came from the server environment."""
-    del tenant_id, store
     if body.llm_api_key:
         return body.llm_api_key, False
     from evariste.services.pricing import hosted_key
 
     key = hosted_key(body.provider)
     if key is None:
-        raise Unavailable(f"No {body.provider} API key configured. Provide your own key under Keys.")
+        raise Unavailable(f"No {body.provider} API key configured. Provide your own key in settings.")
     return key, True
 
 
 def log_turn_usage(
-    store: Store, tenant_id: str, project_id: str,
+    store: Store, project_id: str,
     body: AskRequest, usage_log: List[dict], *, source: str,
 ) -> None:
     """Record a turn's token usage."""
@@ -611,7 +577,7 @@ def log_turn_usage(
     try:
         with store.transaction():
             store.llm_usage.log(
-                tenant_id, project_id=project_id,
+                project_id=project_id,
                 provider=body.provider, model=body.model, source=source,
                 input_tokens=t_in, output_tokens=t_out,
                 cost_usd=cost, billed_usd=0.0,
@@ -621,28 +587,21 @@ def log_turn_usage(
 
 
 def bill_hosted_turn(
-    store: Store, tenant_id: str, project_id: str,
+    store: Store, project_id: str,
     body: AskRequest, usage_log: List[dict],
 ) -> None:
-    log_turn_usage(store, tenant_id, project_id, body, usage_log, source="hosted")
+    log_turn_usage(store, project_id, body, usage_log, source="hosted")
 
 
 class LiveTurn:
-    """Relay a turn to the project socket as ``type: chat`` events.
-
-    Token deltas are joined into about a frame of text. Larger pieces
-    would arrive as a jump; holding them longer would leave a pause.
-    The chat paints one frame at a time and spreads a real burst over
-    the next few frames.
-    """
+    """Relay a turn to the project socket as ``type: chat`` events."""
 
     FLUSH_CHARS = 6
     FLUSH_S = 0.015
 
-    def __init__(self, tenant_id: str, project_id: str,
+    def __init__(self, project_id: str,
                  trace: Optional[List[Dict[str, Any]]] = None) -> None:
-        self._key = (tenant_id, project_id)
-        # What the chat shows so far, item for item, saved for a reload.
+        self._project_id = project_id
         self.trace: List[Dict[str, Any]] = trace if trace is not None else []
         self._kind: Optional[str] = None
         self._buf: List[str] = []
@@ -681,7 +640,7 @@ class LiveTurn:
     def _publish(self, ev: Dict[str, Any]) -> None:
         from evariste.services.activity import BUS
         self._keep(ev)
-        BUS.publish(*self._key, ev)
+        BUS.publish(self._project_id, ev)
 
     def _keep(self, ev: Dict[str, Any]) -> None:
         """Fold an event into ``trace`` the way the chat folds it on screen."""
@@ -701,11 +660,7 @@ class LiveTurn:
 
 
 def summarize_for_llm(project_name: str, g: ProjectGraph) -> str:
-    """Compact text block describing the project graph.
-
-    Hand-written (vs. json.dumps) so it fits the LLM's "I see
-    structure" prior. 300-500 tokens for a typical project.
-    """
+    """Compact text block describing the project graph."""
     lines: List[str] = []
     lines.append(f"Project: {project_name}")
     lines.append(f"Snapshot version: {g.version or '(none yet)'}")

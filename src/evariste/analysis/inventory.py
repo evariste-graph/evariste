@@ -1,46 +1,4 @@
-"""Project-wide inventory: DB schemas, env/settings, integrations.
-
-Everything the code graph doesn't carry.  Where :func:`evariste.scanner.engine.scan`
-tells you *what the code is*, this module tells you *what the deployable
-depends on*: which tables the service reads/writes, which env vars it
-needs to boot, which third-party services it talks to.
-
-Design notes
-============
-
-* **Local-mode only.**  Unlike :mod:`evariste.scanner.openapi` (pure graph
-  query), this module reads the filesystem.  In cloud bridge-mode
-  the gateway has no files to read — the local MCP server runs
-  this and ships the result up.
-* **Deterministic.**  All lists are sorted; two runs over the same
-  tree produce byte-identical dicts.
-* **Never emits secret VALUES.**  For ``.env`` files we return only
-  the key names.  For ``os.environ.get("X")`` we return the key +
-  file + line.  Never the resolved value, even if the var is
-  present in our own process environment.
-* **Fail soft per sub-reader.**  A broken ``pyproject.toml`` won't
-  break the DB scan; a weird SQL string won't break the integrations
-  scan.  Each sub-reader catches its own parse errors and reports
-  what it could.
-* **No external deps.**  stdlib only (``tomllib``, ``json``, ``ast``,
-  ``re``, ``pathlib``).
-
-Three sub-scanners
-==================
-
-* :func:`_scan_databases` — raw ``CREATE TABLE`` statements embedded
-  as Python strings, Alembic ``op.create_table`` calls, SQLAlchemy
-  ``__tablename__`` classes.  Returns one entry per table with
-  columns + types + which file declared them.
-* :func:`_scan_env_vars` — ``.env`` / ``.env.example`` key lists,
-  plus every ``os.environ.get`` / ``os.getenv`` / ``os.environ[]``
-  call site across ``.py`` files, cross-indexed by env-key name so
-  you can see "``PAYMENT_SECRET`` is read in 3 places".
-* :func:`_scan_integrations` — top-level ``pyproject.toml``
-  dependencies, ``requirements*.txt`` lines, ``package.json``
-  ``dependencies`` / ``devDependencies`` keys, each categorised
-  through a known-package map (payments / llm / database / cache / …).
-"""
+"""Project-wide inventory: DB schemas, env/settings, integrations."""
 from __future__ import annotations
 
 import ast
@@ -54,13 +12,9 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Set, Tuple
 
-# --------------------------------------------------------------------------- #
-# Walk rules                                                                  #
-# --------------------------------------------------------------------------- #
+# Walk rules
 
-# Directory names we never descend into.  Keeping this a plain tuple
-# (not a set) because `in` on a small tuple is fast enough and the
-# order is also used as "most-common first" documentation.
+# Directory names we never descend into.
 _SKIP_DIRS: Tuple[str, ...] = (
     ".git", ".venv", "venv", "node_modules", "__pycache__",
     "dist", "build", ".tox", ".pytest_cache", ".mypy_cache",
@@ -70,11 +24,7 @@ _SKIP_DIRS: Tuple[str, ...] = (
 
 
 def _iter_files(root: Path, *, suffixes: Iterable[str]) -> List[Path]:
-    """Walk ``root`` yielding files matching ``suffixes`` outside skip dirs.
-
-    Returns a sorted list so the output of every sub-scanner that
-    uses it is deterministic without a second pass.
-    """
+    """Walk ``root`` yielding files matching ``suffixes`` outside skip dirs."""
     want = {s if s.startswith(".") else "." + s for s in suffixes}
     out: List[Path] = []
     skip = set(_SKIP_DIRS)
@@ -97,22 +47,16 @@ def _rel(path: Path, root: Path) -> str:
         return str(path)
 
 
-# --------------------------------------------------------------------------- #
-# Database schemas (B1)                                                       #
-# --------------------------------------------------------------------------- #
+# Database schemas (B1)
 
-# Pulls ``CREATE TABLE [IF NOT EXISTS] <name> ( <cols> )``.  The
-# column list capture is lazy so trailing SQL (``WITHOUT ROWID``, etc.)
-# past the matching paren is excluded by the depth tracker below.
+# Pulls ``CREATE TABLE [IF NOT EXISTS] <name> ( <cols> )``.
 _CREATE_TABLE_RE = re.compile(
     r"""CREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?
         (?P<name>[A-Za-z_][A-Za-z0-9_."]*)\s*\(""",
     re.VERBOSE | re.IGNORECASE,
 )
 
-# One column line inside a CREATE TABLE body.  Grabs ``name TYPE …``
-# before any trailing comma; ``PRIMARY KEY (…)`` and ``FOREIGN KEY (…)``
-# clauses are filtered out by name.
+# One column line inside a CREATE TABLE body.
 _COL_LINE_RE = re.compile(
     r"""^\s*
         (?P<name>[A-Za-z_][A-Za-z0-9_]*|"[^"]+")\s+
@@ -154,13 +98,7 @@ class Table:
 
 
 def _extract_table_body(text: str, open_idx: int) -> Optional[Tuple[str, int]]:
-    """Return the ``(body, length)`` of a ``CREATE TABLE`` body.
-
-    ``open_idx`` points at the character just after the opening ``(``.
-    We walk forward tracking paren depth so nested parens inside
-    column type parameters (``NUMERIC(10, 2)``) don't terminate the
-    body early.  Returns ``None`` when no matching close exists.
-    """
+    """Return the ``(body, length)`` of a ``CREATE TABLE`` body."""
     depth = 1
     i = open_idx
     while i < len(text) and depth > 0:
@@ -214,12 +152,7 @@ def _one_column(line: str) -> List[Column]:
 
 
 def _tables_from_sql(text: str, *, file: str, source: str) -> List[Table]:
-    """Find every ``CREATE TABLE`` in ``text`` and return parsed tables.
-
-    ``source`` is a short label ("sql_literal" or "sql_file") used by
-    the inventory consumer to tell apart tables defined in Python
-    strings vs. ``.sql`` files.
-    """
+    """Find every ``CREATE TABLE`` in ``text`` and return parsed tables."""
     out: List[Table] = []
     for m in _CREATE_TABLE_RE.finditer(text):
         name = m.group("name").strip('"')
@@ -239,13 +172,7 @@ def _tables_from_sql(text: str, *, file: str, source: str) -> List[Table]:
 
 
 def _tables_from_sqlalchemy(tree: ast.AST, *, file: str) -> List[Table]:
-    """Classes that declare ``__tablename__`` → one table entry each.
-
-    Columns are read from ``name = Column(TYPE, ...)`` lines in the
-    class body.  Nested classes and anything that isn't an
-    :class:`ast.Assign` to a bare name is ignored, matching how
-    SQLAlchemy itself consumes model bodies.
-    """
+    """Classes that declare ``__tablename__`` → one table entry each."""
     out: List[Table] = []
     for node in ast.walk(tree):
         if not isinstance(node, ast.ClassDef):
@@ -281,21 +208,7 @@ def _find_tablename(cls: ast.ClassDef) -> Optional[str]:
 
 
 def _sqlalchemy_columns(cls: ast.ClassDef) -> List[Column]:
-    """Pull column declarations from a class body.
-
-    Supports two shapes:
-
-    * **Classic SQLAlchemy** — ``name = Column(TYPE, ...)``.  Type
-      name comes from the first argument.
-    * **SQLModel / typed ORM** — ``name: TypeAnnotation = Field(...)``
-      or ``name: TypeAnnotation = default``.  Type name comes from
-      the annotation, so a field like ``created_at: int = Field(...)``
-      is read as ``(created_at, INT)``.
-
-    Non-column private attributes (``_sa_...``, ``model_config``,
-    etc.) are filtered out so a Pydantic nested ``Config`` block
-    on the same model doesn't produce fake columns.
-    """
+    """Pull column declarations from a class body."""
     out: List[Column] = []
     for stmt in cls.body:
         # Shape 1: name = Column(TYPE_NAME, ...)
@@ -322,11 +235,7 @@ def _sqlalchemy_columns(cls: ast.ClassDef) -> List[Column]:
 
 
 def _ann_text(node: ast.AST) -> Optional[str]:
-    """Best-effort string form of a type annotation.
-
-    Falls back to ``ast.unparse`` so unions / generics still have
-    *some* label even if we can't reduce them to a single name.
-    """
+    """Best-effort string form of a type annotation."""
     try:
         return ast.unparse(node)
     except Exception:
@@ -385,12 +294,7 @@ def _tables_from_alembic(tree: ast.AST, *, file: str) -> List[Table]:
 
 
 def _scan_databases(root: Path) -> List[Dict[str, Any]]:
-    """Union of SQL-literal, SQLAlchemy, and Alembic table finders.
-
-    De-duplicates by ``(name, file)`` so two readers that find the
-    same declaration (e.g. a SQLAlchemy model whose ``__tablename__``
-    is also mentioned in a comment literal) don't produce two rows.
-    """
+    """Union of SQL-literal, SQLAlchemy, and Alembic table finders."""
     seen: Set[Tuple[str, str]] = set()
     tables: List[Table] = []
 
@@ -427,14 +331,9 @@ def _scan_databases(root: Path) -> List[Dict[str, Any]]:
     return [t.to_dict() for t in tables]
 
 
-# --------------------------------------------------------------------------- #
-# Env vars (B2)                                                               #
-# --------------------------------------------------------------------------- #
+# Env vars (B2)
 
-# ``os.environ.get("X")``, ``os.environ.get('X', default)``,
-# ``os.environ["X"]``, ``os.getenv("X")``, ``os.getenv("X", default)``.
-# We match the key literal only; the default value (if any) is ignored
-# on purpose — we return keys, not values.
+# ``os.environ.get("X")``, ``os.environ.get('X', default)``, ``os.environ["X"]``, ``os.getenv("X")``.
 _ENV_READ_RE = re.compile(
     r"""os\.
         (?:environ\.get|environ|getenv)
@@ -469,10 +368,7 @@ class EnvRead:
 
 
 def _scan_env_declarations(root: Path) -> List[str]:
-    """Return every env-key name declared in ``.env*`` files, sorted + unique.
-
-    Values are never read.  We just need the key names.
-    """
+    """Return every env-key name declared in ``.env*`` files, sorted + unique."""
     keys: Set[str] = set()
     env_files = [p for p in root.rglob(".env*") if p.is_file()
                  and not any(part in _SKIP_DIRS for part in p.parts)]
@@ -508,12 +404,7 @@ def _scan_env_reads(root: Path) -> List[Dict[str, Any]]:
 
 
 def _env_summary(declared: List[str], reads: List[Dict[str, Any]]) -> Dict[str, Any]:
-    """Which keys are declared but unread, and vice versa.
-
-    Both lists tend to drift — new feature uses ``NEW_FLAG`` without
-    updating ``.env.example``, or the ``.env`` keeps a decommissioned
-    key around.  Surfacing both deltas is the whole point.
-    """
+    """Which keys are declared but unread, and vice versa."""
     read_keys = {r["key"] for r in reads}
     declared_set = set(declared)
     return {
@@ -524,14 +415,9 @@ def _env_summary(declared: List[str], reads: List[Dict[str, Any]]) -> Dict[str, 
     }
 
 
-# --------------------------------------------------------------------------- #
-# Integrations (B3)                                                           #
-# --------------------------------------------------------------------------- #
+# Integrations (B3)
 
-# Known-package → category map.  Deliberately short — covers the
-# categories a product manager actually asks about ("does this app
-# touch payments?  does it call an LLM?").  Extended organically
-# as customers hit gaps.
+# Known-package → category map.
 _PACKAGE_CATEGORY: Dict[str, str] = {
     # payments
     "paddle": "payments",
@@ -596,11 +482,7 @@ class Integration:
 
 
 def _categorise(package: str) -> Optional[str]:
-    """Map a dependency name to a short category label.
-
-    Returns ``None`` when the package isn't in our map — the caller
-    reports it as ``category="other"`` so the counts still add up.
-    """
+    """Map a dependency name to a short category label."""
     key = package.lower()
     return _PACKAGE_CATEGORY.get(key)
 
@@ -635,10 +517,7 @@ def _parse_requirements(path: Path) -> List[str]:
         stripped = line.strip()
         if not stripped:
             continue
-        # Skip comments, pip options (``-r other.txt``, ``--index-url``),
-        # and inline VCS/URL dependency specifiers.  Must use the full
-        # scheme prefix because a package name like ``httpx`` starts
-        # with ``http`` and is NOT a URL.
+        # Skip comments, pip options (``-r other.txt``, ``--index-url``), and inline VCS/URL dependency specifiers.
         if (
             stripped.startswith(("#", "-", "git+"))
             or stripped.startswith(("http://", "https://"))
@@ -699,19 +578,10 @@ def _scan_integrations(root: Path) -> List[Dict[str, Any]]:
     return [i.to_dict() for i in integrations]
 
 
-# --------------------------------------------------------------------------- #
-# Top level                                                                   #
-# --------------------------------------------------------------------------- #
+# Top level
 
 def scan_inventory(root: Path) -> Dict[str, Any]:
-    """Full inventory: databases + env vars + integrations.
-
-    Returns ``{"databases": [...], "env_vars": {...}, "integrations": [...]}``
-    with per-section counts rolled up into ``summary``.  ``env_vars`` is
-    itself a dict with ``declared``, ``reads``, and ``summary`` keys so
-    a caller can report "declared but unread" / "read but undeclared"
-    without a second pass.
-    """
+    """Full inventory: databases + env vars + integrations."""
     root = Path(root).resolve()
     databases = _scan_databases(root)
     declared = _scan_env_declarations(root)

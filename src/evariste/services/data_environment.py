@@ -1,12 +1,4 @@
-"""The data a project's previews and chat work against, in plain words.
-
-Each service's database variables are read (host and database name, never
-the password) and sorted into production, test, local or generated. The
-team describes what it wants in a sentence or two (``brief``); Évariste
-reads it into a ``plan``: which database counts as what, how test accounts
-work, and whether a migration on production needs asking first. The chat's
-system prompt carries the plan, so the agent follows it.
-"""
+"""The data a project's previews and chat work against, in plain words."""
 from __future__ import annotations
 
 import json
@@ -34,8 +26,7 @@ def is_db_key(name: str) -> bool:
 
 
 def parse_connection(value: str) -> Optional[Dict[str, str]]:
-    """``{engine, host, database}`` from a URL or an ADO.NET string; None
-    when the value is not a connection. Credentials are dropped."""
+    """``{engine, host, database}`` from a URL or an ADO.NET string; None when the value is not a connection."""
     v = (value or "").strip().strip('"').strip("'")
     if not v:
         return None
@@ -78,16 +69,12 @@ def guess_kind(var: str, conn: Dict[str, str]) -> str:
     return "production"
 
 
-def detect_sources(store: Any, tenant_id: str, project_id: str) -> List[Dict[str, Any]]:
-    """Every database a service points at: sealed secrets and named connections.
-
-    Host and database name only — never a password. Generated SQLite is omitted;
-    named connections are the source of truth for instances.
-    """
+def detect_sources(store: Any, project_id: str) -> List[Dict[str, Any]]:
+    """Every database a service points at: sealed secrets and named connections."""
     from evariste.services.environment import build_view, reveal_project_vars
 
-    view = build_view(store, tenant_id, project_id)
-    values = reveal_project_vars(store, tenant_id, project_id)
+    view = build_view(store, project_id)
+    values = reveal_project_vars(store, project_id)
     out: List[Dict[str, Any]] = []
     for app in view["apps"]:
         service = str(app["repo"]).split("/")[-1]
@@ -103,7 +90,7 @@ def detect_sources(store: Any, tenant_id: str, project_id: str) -> List[Dict[str
                 **conn, "kind": guess_kind(name, conn), "source": "detected", "role": "",
             })
     try:
-        for row in store.databases.list(tenant_id, project_id):
+        for row in store.databases.list(project_id):
             from evariste.services.databases import describe
             d = describe(row)
             if d.get("kind") not in ("production", "test"):
@@ -155,11 +142,7 @@ def apply_plan(sources: List[Dict[str, Any]], plan: Dict[str, Any]) -> List[Dict
 
 
 def sources_for_view(sources: List[Dict[str, Any]], plan: Dict[str, Any]) -> List[Dict[str, Any]]:
-    """Detected sources with the brief applied, plus names the brief invented.
-
-    Save and apply must change what the panel shows even when the named
-    databases are not yet in Secrets — the brief itself is enough to list them.
-    """
+    """Detected sources with the brief applied, plus names the brief invented."""
     applied = apply_plan(sources, plan)
     hit = set()
     for s in applied:
@@ -274,16 +257,13 @@ def _fallback_plan(brief: str, sources: List[Dict[str, Any]]) -> Dict[str, Any]:
             "migrations": migrations, "rules": [], "same_instance": same, "read_with": ""}
 
 
-def _resolve_brief_key(store: Any, tenant_id: str, provider: str, model: str,
+def _resolve_brief_key(provider: str, model: str,
                        llm_api_key: Optional[str]) -> Optional[str]:
     """BYOK wins; otherwise the server-configured key for that provider."""
     if llm_api_key:
         return llm_api_key
     from evariste.services.pricing import hosted_key, price_for
 
-    rec = store.tenants.get(tenant_id) if store is not None else None
-    if rec is None:
-        return None
     if price_for(model) is None:
         return None
     return hosted_key(provider)
@@ -316,14 +296,13 @@ def _complete_brief(provider: str, model: str, api_key: str, system: str, user: 
 
 
 def interpret(brief: str, sources: List[Dict[str, Any]], *,
-              store: Any = None, tenant_id: str = "",
               provider: Optional[str] = None, model: Optional[str] = None,
               llm_api_key: Optional[str] = None) -> Dict[str, Any]:
     """Read the brief into a plan. Keyword pass always; the user's model refines it."""
     base = _fallback_plan(brief, sources)
     if not provider or not model or provider not in ("openai", "anthropic", "gemini"):
         return base
-    key = _resolve_brief_key(store, tenant_id, provider, model, llm_api_key)
+    key = _resolve_brief_key(provider, model, llm_api_key)
     if not key:
         return base
     # Host and database names only — never connection strings or passwords.
@@ -381,13 +360,13 @@ def _clean(data: Dict[str, Any], brief: str) -> Dict[str, Any]:
     }
 
 
-def save_brief(store: Any, tenant_id: str, project_id: str, brief: str, *,
+def save_brief(store: Any, project_id: str, brief: str, *,
                provider: Optional[str] = None, model: Optional[str] = None,
                llm_api_key: Optional[str] = None,
                same_instance: Optional[bool] = None,
                patterns: Optional[List[Dict[str, Any]]] = None) -> Dict[str, Any]:
-    sources = detect_sources(store, tenant_id, project_id)
-    plan = interpret(brief, sources, store=store, tenant_id=tenant_id,
+    sources = detect_sources(store, project_id)
+    plan = interpret(brief, sources,
                      provider=provider, model=model, llm_api_key=llm_api_key)
     if patterns:
         extra = [
@@ -411,13 +390,13 @@ def save_brief(store: Any, tenant_id: str, project_id: str, brief: str, *,
         test_h = {s["host"] for s in viewed if s.get("kind") == "test" and s.get("host")}
         if prod_h and test_h:
             plan["same_instance"] = bool(prod_h & test_h)
-    store.test_db.put(tenant_id, project_id, brief=brief.strip(), plan=plan)
+    store.test_db.put(project_id, brief=brief.strip(), plan=plan)
     return plan
 
 
-def prompt_block(store: Any, tenant_id: str, project_id: str) -> str:
+def prompt_block(store: Any, project_id: str) -> str:
     """The plan as rules for the chat's system prompt; '' when none was given."""
-    row = store.test_db.get(tenant_id, project_id)
+    row = store.test_db.get(project_id)
     plan = row.plan or {}
     if not row.brief and not plan:
         return ""

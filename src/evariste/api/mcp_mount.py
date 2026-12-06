@@ -1,12 +1,4 @@
-"""Mount MCP at ``/v1/mcp/ws`` (WebSocket) and ``/v1/mcp`` (HTTP).
-
-Hosted mode authenticates each request with a tenant key and serves that
-tenant's stored graph; the gateway never reads customer source. Dev mode
-serves the in-process graph behind an optional shared token.
-
-``POST /v1/mcp`` is Streamable HTTP: Cursor's remote MCP config is a
-URL, not a local ``evariste-mcp`` process.
-"""
+"""Mount MCP at ``/v1/mcp/ws`` (WebSocket) and ``/v1/mcp`` (HTTP)."""
 
 from __future__ import annotations
 
@@ -19,9 +11,7 @@ from typing import Any, Callable, Dict, Optional, Tuple
 from fastapi import FastAPI, Request, Response
 from fastapi.responses import JSONResponse, PlainTextResponse
 
-from evariste.auth.tenancy import (
-    TenantError, TenantNotFound, TenantSuspended, parse_bearer, resolve_bearer,
-)
+from evariste.api.deps import check_auth_token, parse_bearer
 from evariste.graph.annotations import EdgeAnnotation, merge_annotations
 from evariste.mcp.constants import E_PARSE
 from evariste.mcp.context import Context, ShownExcerpt
@@ -30,13 +20,11 @@ from evariste.mcp.transports.websocket import register_ws_route
 from evariste.repositories import Store
 from evariste.services.events import EventStore
 from evariste.services.graph_cache import GraphCache
-from evariste.services.graph_load import bind_graph_memory, load_tenant_graph
+from evariste.services.graph_load import bind_graph_memory, load_graph
 
 MCP_WS_PATH = "/v1/mcp/ws"
 MCP_HTTP_PATH = "/v1/mcp"
 
-# Bounded TTL session ledger for Streamable HTTP MCP so consecutive HTTP
-# calls within the same editor session share ``shown_excerpts`` dedup state.
 _HTTP_SHOWN_TTL = 1200.0
 _HTTP_SHOWN_MAX = 256
 _HTTP_SHOWN: "OrderedDict[str, Tuple[float, Dict[str, ShownExcerpt]]]" = OrderedDict()
@@ -58,36 +46,41 @@ def _http_shown_ledger(session_key: Optional[str]) -> Dict[str, ShownExcerpt]:
     return ledger
 
 
-def mount_tenant_mcp(app: FastAPI, store: Store, cache: GraphCache, events: EventStore) -> None:
-    def graph_loader(tenant, requested_version):
-        # A pin to an old or missing hash falls back to the latest snapshot;
-        # no snapshot at all raises FileNotFoundError and closes the socket.
-        graph, _version = load_tenant_graph(store, cache, tenant.id, requested_version)
+def mount_workspace_mcp(
+    app: FastAPI,
+    store: Store,
+    cache: GraphCache,
+    events: EventStore,
+    *,
+    auth_token: Optional[str] = None,
+) -> None:
+    def graph_loader(requested_version):
+        graph, _version = load_graph(store, cache, requested_version)
         return graph
 
-    def annotations_loader(tenant, requested_version):
-        _graph, version = load_tenant_graph(store, cache, tenant.id, requested_version)
-        return store.annotations.list(tenant.id, version), version
+    def annotations_loader(requested_version):
+        _graph, version = load_graph(store, cache, requested_version)
+        return store.annotations.list(version), version
 
-    def edge_annotations_loader(tenant, snapshot_version):
+    def edge_annotations_loader(snapshot_version):
         if snapshot_version is None:
             return []
-        return store.annotations.list_edges(tenant.id, snapshot_version)
+        return store.annotations.list_edges(snapshot_version)
 
-    def annotation_writer(tenant_id, snapshot_version, annotation):
+    def annotation_writer(snapshot_version, annotation):
         if isinstance(annotation, EdgeAnnotation):
-            store.annotations.put_edges(tenant_id, snapshot_version, [annotation])
+            store.annotations.put_edges(snapshot_version, [annotation])
         else:
-            store.annotations.put(tenant_id, snapshot_version, [annotation])
+            store.annotations.put(snapshot_version, [annotation])
 
-    def annotation_deleter(tenant_id, snapshot_version, node_id, label, source):
-        return store.annotations.delete(tenant_id, snapshot_version, node_id, label, source)
+    def annotation_deleter(snapshot_version, node_id, label, source):
+        return store.annotations.delete(snapshot_version, node_id, label, source)
 
-    def flag_writer(tenant_id, stream, version, record):
-        return store.flags.put(tenant_id, stream=stream, snapshot_version=version, **record).id
+    def flag_writer(stream, version, record):
+        return store.flags.put(stream=stream, snapshot_version=version, **record).id
 
     kwargs = dict(
-        tenant_resolver=lambda presented: resolve_bearer(presented, store=store),
+        require_token=auth_token,
         graph_loader=graph_loader,
         annotations_loader=annotations_loader,
         edge_annotations_loader=edge_annotations_loader,
@@ -114,7 +107,6 @@ def _payload_response(payload: Any, ctx: Context) -> Optional[Any]:
 
 
 def _bind_memory(
-    tenant: Any,
     graph: Any,
     version: Optional[str],
     annotations_loader: Optional[Callable],
@@ -124,14 +116,14 @@ def _bind_memory(
     used = version
     if annotations_loader is not None:
         try:
-            loaded, used = annotations_loader(tenant, version)
+            loaded, used = annotations_loader(version)
             stored = list(loaded or [])
         except Exception:
             stored = []
     edges = None
     if edge_annotations_loader is not None:
         try:
-            edges = edge_annotations_loader(tenant, used)
+            edges = edge_annotations_loader(used)
         except Exception:
             edges = None
     return merge_annotations(graph, stored), edges, used
@@ -142,7 +134,6 @@ def register_http_route(
     *,
     path: str = MCP_HTTP_PATH,
     require_token: Optional[str] = None,
-    tenant_resolver: Optional[Callable[[Optional[str]], Any]] = None,
     graph_loader: Optional[Callable] = None,
     annotations_loader: Optional[Callable] = None,
     edge_annotations_loader: Optional[Callable] = None,
@@ -152,36 +143,21 @@ def register_http_route(
     flag_writer: Optional[Any] = None,
     store: Optional[Any] = None,
 ) -> None:
-    """Streamable HTTP MCP: one POST of JSON-RPC, one JSON (or SSE) reply.
-
-    Cursor remote servers are a ``url``, not a stdio command. Auth is the
-    same Bearer key as the WebSocket. Each request loads the tenant graph
-    and is otherwise stateless.
-    """
+    """Streamable HTTP MCP: one POST of JSON-RPC, one JSON (or SSE) reply."""
 
     def _headers() -> dict:
         return {"Mcp-Session-Id": "evariste"}
 
     async def mcp_http(request: Request) -> Response:
         presented = parse_bearer(request.headers.get("authorization", "")) or request.query_params.get("token")
-        tenant = None
-        if tenant_resolver is not None:
-            try:
-                tenant = tenant_resolver(presented)
-            except TenantSuspended:
-                return JSONResponse({"detail": "subscription_inactive"}, status_code=403, headers=_headers())
-            except TenantNotFound:
-                return JSONResponse({"detail": "invalid_key"}, status_code=401, headers=_headers())
-            except TenantError:
-                return JSONResponse({"detail": "unauthorized"}, status_code=401, headers=_headers())
-        elif require_token is not None and presented != require_token:
+        if not check_auth_token(presented, require_token):
             return JSONResponse({"detail": "unauthorized"}, status_code=401, headers=_headers())
 
         requested_version = request.query_params.get("version")
         graph = None
-        if graph_loader is not None and tenant is not None:
+        if graph_loader is not None:
             try:
-                graph = graph_loader(tenant, requested_version)
+                graph = graph_loader(requested_version)
             except FileNotFoundError:
                 graph = None
 
@@ -197,7 +173,7 @@ def register_http_route(
         binding: Any = nullcontext()
         if graph is not None:
             annotations, edges, resolved_version = _bind_memory(
-                tenant, graph, requested_version, annotations_loader, edge_annotations_loader)
+                graph, requested_version, annotations_loader, edge_annotations_loader)
             binding = ExitStack()
             binding.enter_context(bind_graph_memory(graph, annotations, edges))
 
@@ -205,12 +181,10 @@ def register_http_route(
         mcp_sid = (request.headers.get("mcp-session-id") or "").strip()
         shown_key = (
             f"sid:{mcp_sid}" if mcp_sid
-            else (f"t:{tenant.id}:{stream_name or ''}:{resolved_version or ''}"
-                  if tenant is not None else None)
+            else f"ws:{stream_name or ''}:{resolved_version or ''}"
         )
         ctx = Context(
             events_store=events_store,
-            tenant_id=tenant.id if tenant is not None else None,
             snapshot_version=resolved_version,
             annotation_writer=annotation_writer,
             annotation_deleter=annotation_deleter,

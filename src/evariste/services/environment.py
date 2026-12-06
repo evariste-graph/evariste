@@ -1,15 +1,4 @@
-"""The full Live environment for a project: database + sealed vars per service.
-
-Builds one view of:
-
-* what database mode is active (ORM-generated SQLite vs sealed custom)
-* each service's detected env keys (from ``.env*`` / ``appsettings*.json`` /
-  ``pyproject.toml`` — names and source file only; values never from disk)
-* masked sealed/applied values for those keys, and which are still missing
-
-Import accepts a pasted ``.env`` or ``appsettings.json``; values are
-sealed at rest and never written back into the workspace tree.
-"""
+"""The full Live environment for a project: database + sealed vars per service."""
 from __future__ import annotations
 
 import json
@@ -89,11 +78,7 @@ def parse_env_text(text: str) -> Dict[str, str]:
 
 
 def parse_appsettings(text: str) -> Dict[str, str]:
-    """ASP.NET ``appsettings`` JSON → env vars (``ConnectionStrings__X``).
-
-    Nested objects become ``Section__Key``. Only string / number / bool
-    leaves are kept; arrays are skipped.
-    """
+    """ASP.NET ``appsettings`` JSON → env vars (``ConnectionStrings__X``)."""
     try:
         data = json.loads(text)
     except json.JSONDecodeError as exc:
@@ -130,7 +115,6 @@ def parse_import(content: str, fmt: str = "auto") -> Dict[str, str]:
 
 def import_config(
     store: Any,
-    tenant_id: str,
     project_id: str,
     content: str,
     *,
@@ -140,9 +124,9 @@ def import_config(
     """Seal pasted vars as the project's custom preview environment."""
     parsed = with_dotnet_aliases(parse_import(content, fmt))
     if merge:
-        existing = custom_env(store, tenant_id, project_id)
+        existing = custom_env(store, project_id)
         parsed = {**existing, **parsed}
-    save_custom(store, tenant_id, project_id, parsed)
+    save_custom(store, project_id, parsed)
     return parsed
 
 
@@ -192,30 +176,26 @@ def var_meta(name: str) -> Dict[str, str]:
 
 def put_vars(
     store: Any,
-    tenant_id: str,
     project_id: str,
     *,
     set_vars: Optional[Dict[str, str]] = None,
     unset: Optional[List[str]] = None,
 ) -> Dict[str, str]:
     """Merge sealed Live overrides. Disk appsettings stay untouched; env wins at spawn."""
-    existing = custom_env(store, tenant_id, project_id)
+    existing = custom_env(store, project_id)
     merged = dict(existing)
     for key in unset or []:
         merged.pop(key, None)
     if set_vars:
         merged.update(with_dotnet_aliases(check_custom(set_vars)))
     if not merged:
-        # Clearing everything: stay custom with empty seal so generated SQLite
-        # does not silently come back until the user switches mode.
-        store.test_db.put(tenant_id, project_id, mode="custom", env_sealed=seal({}))
+        store.test_db.put(project_id, mode="custom", env_sealed=seal({}))
         return {}
-    save_custom(store, tenant_id, project_id, merged)
-    # Named DBs for chat keep their own sealed copy — refresh when Secrets change.
+    save_custom(store, project_id, merged)
     if set_vars:
         try:
             from evariste.services import databases as dbs
-            dbs.resync_bound_secrets(store, tenant_id, project_id, set_vars)
+            dbs.resync_bound_secrets(store, project_id, set_vars)
         except Exception:
             log.debug("resync named databases from Secrets failed", exc_info=True)
     return merged
@@ -244,8 +224,45 @@ def _scan_repo_vars_with_defaults(root: Path) -> List[Dict[str, Optional[str]]]:
         elif not cur.get("default") and default:
             cur["default"] = default
 
+    def _camel_upper(s: str) -> str:
+        return re.sub(r"([a-z0-9])([A-Z])", r"\1_\2", s).upper()
+
+    def _read_text(path: Path, cap: Optional[int] = None, max_bytes: Optional[int] = None) -> Optional[str]:
+        try:
+            if max_bytes is not None and path.stat().st_size > max_bytes:
+                return None
+            txt = path.read_text(encoding="utf-8", errors="replace")
+            return txt[:cap] if cap else txt
+        except OSError:
+            return None
+
+    def _scan_code_file(path: Path, name: str, rel: str, ext: str) -> None:
+        text = _read_text(path, cap=24_000, max_bytes=150_000)
+        if text is None:
+            return
+        for pat in _CODE_ENV_PATTERNS:
+            for cm in pat.finditer(text):
+                default_val = cm.group(2) if cm.lastindex and cm.lastindex >= 2 else None
+                record(cm.group(1), rel, default_val or None)
+        if ext == ".py" and "BaseSettings" in text:
+            pm = _PYDANTIC_PREFIX_RE.search(text)
+            prefix = pm.group(1) if pm else ""
+            for fm in _PYDANTIC_FIELD_RE.finditer(text):
+                record(fm.group(2), rel, fm.group(1))
+            for sm in _PYDANTIC_SIMPLE_RE.finditer(text):
+                if sm.group(1) not in {"app_name", "environment", "session_cookie"}:
+                    record(f"{prefix}{sm.group(1).upper()}", rel, sm.group(2))
+        if ext in {".ts", ".js"} and "connection" in name.lower():
+            for gm in _TS_API_GETTER_RE.finditer(text):
+                clean = re.sub(r"^(?:get|base|url)+", "", gm.group(1), flags=re.I) or gm.group(1)
+                clean = re.sub(r"(?:BaseUrl|Url)$", "", clean) or clean
+                key_name = re.sub(r"_URL_URL$", "_URL", f"API_{_camel_upper(clean)}_URL")
+                record(key_name, rel, gm.group(2))
+        if ext == ".cs":
+            for cm in _CS_CONN_RE.finditer(text):
+                record(f"ConnectionStrings__{cm.group(1)}", rel, None)
+
     for dirpath, dirnames, filenames in os.walk(root):
-        # Prune ignored directories in-place so os.walk never descends into node_modules/.git/obj.
         dirnames[:] = [d for d in dirnames if d not in _SKIP and not d.startswith(".git")]
         base_dir = Path(dirpath)
         for name in filenames:
@@ -255,66 +272,25 @@ def _scan_repo_vars_with_defaults(root: Path) -> List[Dict[str, Optional[str]]]:
             except ValueError:
                 rel = name
             if name.startswith(".env"):
+                if (text := _read_text(path)) is not None:
+                    for k, v in parse_env_text(text).items():
+                        record(k, rel, v)
+            elif name in ("appsettings.json", "appsettings.Development.json", "appsettings.Local.json"):
                 try:
-                    text = path.read_text(encoding="utf-8", errors="replace")
-                except OSError:
-                    continue
-                for k, v in parse_env_text(text).items():
-                    record(k, rel, v)
-            elif name in ("appsettings.json", "appsettings.Development.json",
-                          "appsettings.Local.json"):
-                try:
-                    text = path.read_text(encoding="utf-8", errors="replace")
-                    for k, v in parse_appsettings(text).items():
-                        if not _is_appsettings_noise(k):
-                            record(k, rel, v)
-                except (OSError, UnsafeValue, json.JSONDecodeError):
+                    if (text := _read_text(path)) is not None:
+                        for k, v in parse_appsettings(text).items():
+                            if not _is_appsettings_noise(k):
+                                record(k, rel, v)
+                except (UnsafeValue, json.JSONDecodeError):
                     continue
             elif name in ("environment.ts", "environment.development.ts", "environment.prod.ts"):
-                try:
-                    text = path.read_text(encoding="utf-8", errors="replace")[:20_000]
-                except OSError:
-                    continue
-                m = _TS_ENV_OBJ_RE.search(text)
-                body = m.group(1) if m else text
-                for km in _TS_KV_RE.finditer(body):
-                    k_raw, v_raw = km.group(1), km.group(2)
-                    if k_raw == "production":
-                        continue
-                    env_key = re.sub(r"([a-z0-9])([A-Z])", r"\1_\2", k_raw).upper()
-                    record(env_key, rel, v_raw)
-            elif path.suffix.lower() in {".py", ".ts", ".tsx", ".js", ".cs"}:
-                try:
-                    if path.stat().st_size > 150_000:
-                        continue
-                    text = path.read_text(encoding="utf-8", errors="replace")[:24_000]
-                except OSError:
-                    continue
-                for pat in _CODE_ENV_PATTERNS:
-                    for cm in pat.finditer(text):
-                        default_val = cm.group(2) if cm.lastindex and cm.lastindex >= 2 else None
-                        record(cm.group(1), rel, default_val or None)
-                if path.suffix.lower() == ".py" and "BaseSettings" in text:
-                    pm = _PYDANTIC_PREFIX_RE.search(text)
-                    prefix = pm.group(1) if pm else ""
-                    for fm in _PYDANTIC_FIELD_RE.finditer(text):
-                        record(fm.group(2), rel, fm.group(1))
-                    for sm in _PYDANTIC_SIMPLE_RE.finditer(text):
-                        fname, fval = sm.group(1), sm.group(2)
-                        if fname in {"app_name", "environment", "session_cookie"}:
-                            continue
-                        record(f"{prefix}{fname.upper()}", rel, fval)
-                if path.suffix.lower() in {".ts", ".js"} and "connection" in name.lower():
-                    for gm in _TS_API_GETTER_RE.finditer(text):
-                        raw_name, raw_url = gm.group(1), gm.group(2)
-                        clean = re.sub(r"^(?:get|base|url)+", "", raw_name, flags=re.I) or raw_name
-                        clean = re.sub(r"(?:BaseUrl|Url)$", "", clean) or clean
-                        snake = re.sub(r"([a-z0-9])([A-Z])", r"\1_\2", clean).upper()
-                        key_name = re.sub(r"_URL_URL$", "_URL", f"API_{snake}_URL")
-                        record(key_name, rel, raw_url)
-                if path.suffix.lower() == ".cs":
-                    for cm in _CS_CONN_RE.finditer(text):
-                        record(f"ConnectionStrings__{cm.group(1)}", rel, None)
+                if (text := _read_text(path, cap=20_000)) is not None:
+                    m = _TS_ENV_OBJ_RE.search(text)
+                    for km in _TS_KV_RE.finditer(m.group(1) if m else text):
+                        if km.group(1) != "production":
+                            record(_camel_upper(km.group(1)), rel, km.group(2))
+            elif (ext := path.suffix.lower()) in {".py", ".ts", ".tsx", ".js", ".cs"}:
+                _scan_code_file(path, name, rel, ext)
 
     try:
         from evariste.services.preview import declared_env
@@ -375,8 +351,7 @@ def _http_links(graph: Any) -> List[Dict[str, str]]:
 
 
 def _inferred_links(apps: List[Dict[str, Any]]) -> List[Dict[str, str]]:
-    """Front→back when the graph has no ``calls_http`` yet: every frontend
-    to each backend route (capped). Better than an empty map after attach."""
+    """Front→back when the graph has no ``calls_http`` yet: every frontend to each backend route (capped)."""
     fronts = [a for a in apps if a.get("role") == "frontend"]
     backs = [a for a in apps if a.get("role") == "backend" and a.get("routes")]
     out: List[Dict[str, str]] = []
@@ -395,22 +370,16 @@ def _inferred_links(apps: List[Dict[str, Any]]) -> List[Dict[str, str]]:
 
 def reveal_project_vars(
     store: Any,
-    tenant_id: str,
     project_id: str,
 ) -> Dict[str, str]:
-    """Return unmasked values for the project's sealed overrides + repo defaults.
-
-    Never returns host server ``os.environ`` values — only the project's
-    sealed custom env, generated SQLite URL, and defaults declared in the
-    project's own checkouts.
-    """
+    """Return unmasked values for the project's sealed overrides + repo defaults."""
     out: Dict[str, str] = {}
-    session = ensure_workspace(tenant_id=tenant_id, project_id=project_id, store=store)
+    session = ensure_workspace(project_id=project_id, store=store)
     if session is not None:
         for repo in session.repos:
             path = Path(repo.path) if not isinstance(repo.path, Path) else repo.path
             if not path.is_dir():
-                path = project_dir(tenant_id, project_id) / repo.name.replace("/", "__")
+                path = project_dir(project_id) / repo.name.replace("/", "__")
             if not path.is_dir():
                 continue
             for item in _scan_repo_vars_with_defaults(path):
@@ -418,7 +387,7 @@ def reveal_project_vars(
                 default = item.get("default")
                 if name and default and name not in out:
                     out[name] = str(default)
-    applied = preview_env(store, tenant_id, project_id) or {}
+    applied = preview_env(store, project_id) or {}
     for k, v in with_dotnet_aliases(applied).items():
         if k == "EVARISTE_TEST_DB":
             continue
@@ -430,22 +399,17 @@ def reveal_project_vars(
 
 def infer_project_vars(
     store: Any,
-    tenant_id: str,
     project_id: str,
 ) -> Dict[str, str]:
-    """Seal defaults found in each repo's own config files (appsettings, .env).
-
-    Secrets never go to a model: only what the repos already commit is copied
-    into the project's sealed environment. User-set values always win.
-    """
-    session = ensure_workspace(tenant_id=tenant_id, project_id=project_id, store=store)
+    """Seal defaults found in each repo's own config files (appsettings, .env)."""
+    session = ensure_workspace(project_id=project_id, store=store)
     inferred: Dict[str, str] = {}
 
     if session is not None:
         for repo in session.repos:
             path = Path(repo.path) if not isinstance(repo.path, Path) else repo.path
             if not path.is_dir():
-                path = project_dir(tenant_id, project_id) / repo.name.replace("/", "__")
+                path = project_dir(project_id) / repo.name.replace("/", "__")
             if not path.is_dir():
                 continue
             for item in _scan_repo_vars_with_defaults(path)[:60]:
@@ -455,10 +419,9 @@ def infer_project_vars(
                     inferred.setdefault(k, str(v))
 
     if not inferred:
-        return custom_env(store, tenant_id, project_id)
+        return custom_env(store, project_id)
 
-    # Merge with existing custom overrides (user-set values always take precedence).
-    existing = custom_env(store, tenant_id, project_id)
+    existing = custom_env(store, project_id)
     merged: Dict[str, str] = {}
     for k, v in inferred.items():
         try:
@@ -468,13 +431,12 @@ def infer_project_vars(
             continue
     merged.update(existing)
     if merged:
-        save_custom(store, tenant_id, project_id, with_dotnet_aliases(merged))
+        save_custom(store, project_id, with_dotnet_aliases(merged))
     return merged
 
 
 def build_view(
     store: Any,
-    tenant_id: str,
     project_id: str,
     *,
     graph: Any = None,
@@ -482,16 +444,15 @@ def build_view(
     """One payload for the Environment tab."""
     from evariste.services.test_database import custom_env as _ce
 
-    row = store.test_db.get(tenant_id, project_id)
-    applied_raw = preview_env(store, tenant_id, project_id) or {}
+    row = store.test_db.get(project_id)
+    applied_raw = preview_env(store, project_id) or {}
     applied_raw = with_dotnet_aliases(applied_raw)
-    # Generated mode has no sealed custom; still expose aliases in the view.
     applied = masked(applied_raw) if applied_raw else {}
 
-    session = ensure_workspace(tenant_id=tenant_id, project_id=project_id, store=store)
+    session = ensure_workspace(project_id=project_id, store=store)
     routes = routes_by_repo(graph) if graph is not None else {}
     from evariste.services import preview_recipes as pr
-    recipes = pr.load_all(store, tenant_id, project_id)
+    recipes = pr.load_all(store, project_id)
     apps: List[Dict[str, Any]] = []
     all_declared: set[str] = set()
     repo_scans: List[Tuple[Any, Path, Optional[Any], Optional[str], str, List[Dict[str, Optional[str]]]]] = []
@@ -499,8 +460,7 @@ def build_view(
         for repo in session.repos:
             path = Path(repo.path) if not isinstance(repo.path, Path) else repo.path
             if not path.is_dir():
-                # RepoHead uses .path — ApplyRepo too. Fall back to project layout.
-                path = project_dir(tenant_id, project_id) / repo.name.replace("/", "__")
+                path = project_dir(project_id) / repo.name.replace("/", "__")
             recipe = recipes.get(repo.name)
             spec = detect(path, "/live/") if path.is_dir() and recipe is None else None
             kind = (recipe.kind if recipe else None) or (spec.kind if spec else None)
@@ -594,7 +554,7 @@ def build_view(
                 used_ports.add(int(recipe.port))
             else:
                 ports[app["repo"]] = fixed_port_for(project_id, app["repo"], used_ports)
-        public_root = _lu.abs_live_root(store, tenant_id, project_id)
+        public_root = _lu.abs_live_root(store, project_id)
         services = _lu.plan_services(apps, ports=ports, public_root=public_root)
         values_for_annotate = dict(applied_raw)
         for _repo, path, _recipe, _kind, _app_role, scanned in repo_scans:
@@ -606,7 +566,7 @@ def build_view(
         _lu.attach_hosts(services, values_for_annotate)
         to_seal = _lu.annotate_vars(apps, values_for_annotate, services, links=links)
         if to_seal:
-            put_vars(store, tenant_id, project_id, set_vars=to_seal)
+            put_vars(store, project_id, set_vars=to_seal)
             applied_raw.update(to_seal)
             applied_raw = with_dotnet_aliases(applied_raw)
             applied = masked(applied_raw)
@@ -621,7 +581,7 @@ def build_view(
             ]
             try:
                 preview_restarted = bool(
-                    reapply_env(tenant_id, project_id, applied_raw, recipes=recipes)
+                    reapply_env(project_id, applied_raw, recipes=recipes)
                 )
             except Exception:
                 pass
@@ -635,7 +595,7 @@ def build_view(
         "url": summary.get("url"),
         "built_at": summary.get("built_at"),
         "tables": summary.get("tables") or [],
-        "custom": masked(_ce(store, tenant_id, project_id)),
+        "custom": masked(_ce(store, project_id)),
         "applied": applied,
         "applied_names": sorted(applied_raw),
         "apps": apps,

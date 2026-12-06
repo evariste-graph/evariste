@@ -1,9 +1,4 @@
-"""Console entry points.
-
-* ``evariste`` → :func:`tool_main`; each subcommand lives in
-  :mod:`evariste.cli.commands` and registers its own parser.
-* ``evariste-mcp`` → :func:`mcp_main`, ``evariste-server`` → :func:`server_main`.
-"""
+"""Console entry points."""
 
 from __future__ import annotations
 

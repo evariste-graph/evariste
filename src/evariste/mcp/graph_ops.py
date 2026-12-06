@@ -9,10 +9,7 @@ from evariste.mcp.context import short_node_label
 from evariste.graph.model import current_graph
 from evariste.scanner.engine import Edge, Node
 
-# Kept local to this module (rather than bolted onto Graph) because they
-# exist purely to shape output for an LLM — small, flat dicts with
-# exactly the fields an agent needs. The main :class:`Graph` API stays
-# UI-shaped.
+# Kept local to this module (rather than bolted onto Graph) because they exist purely to shape output for an.
 
 
 _CALLABLE_KINDS = frozenset({"function", "endpoint"})
@@ -29,21 +26,7 @@ def incoming_edges(node_id: str, *, kinds: Optional[Sequence[str]] = None) -> Li
 
 
 def format_observed_params(fn: Node, *, max_per_param: int = 8) -> List[str]:
-    """Render the ``observed`` set of each function parameter as one
-    line per parameter that has observations. Returns ``[]`` when no
-    parameter has any observations — the caller appends nothing in that
-    case so the skeleton stays compact.
-
-    Output shape (one line each, indented to match the function body):
-
-        observed: mode ∈ {"fast", "slow", "deep"}
-        observed: n_ticks ∈ {6, 8}
-
-    Long sets are truncated with ``…`` so a function called with 200
-    distinct strings (e.g. a logging dispatcher) doesn't blow the
-    skeleton. ``max_per_param`` controls how many distinct values we
-    show before truncating.
-    """
+    """Render the ``observed`` set of each function parameter as one line per parameter that has observations."""
     if not fn.params:
         return []
     out: List[str] = []
@@ -63,13 +46,7 @@ def format_observed_params(fn: Node, *, max_per_param: int = 8) -> List[str]:
 
 
 def ensure_node(node_id: str) -> Node:
-    """Raise a helpful error if ``node_id`` isn't in the graph.
-
-    The message is deliberately chatty: this is the single most common
-    mistake an agent will make (guessing at a qname) and a good error
-    saves a round-trip. We suggest the three closest labels by prefix
-    match so "ValidateToken" → "did you mean `…auth.validate_token`?".
-    """
+    """Raise a helpful error if ``node_id`` isn't in the graph."""
     nodes = current_graph().nodes
     node = nodes.get(node_id)
     if node is not None:
@@ -110,14 +87,7 @@ def bfs(
     kinds: Optional[Sequence[str]] = None,
     max_nodes: int = MAX_LIMIT,
 ) -> Tuple[List[str], List[Edge]]:
-    """Bounded BFS over :data:`GRAPH` edges.
-
-    Returns (ordered list of visited node ids including ``start``,
-    list of edges traversed). Stops when ``depth`` is exhausted or
-    ``max_nodes`` nodes have been enqueued — whichever comes first.
-    Truncation is silent; callers add a ``truncated`` flag when they
-    care about the distinction.
-    """
+    """Bounded BFS over :data:`GRAPH` edges."""
     visited: List[str] = [start]
     visited_set = {start}
     edges_used: List[Edge] = []
@@ -143,14 +113,7 @@ def bfs(
 
 
 def node_out(node: Node) -> Dict[str, Any]:
-    """Compact, LLM-friendly view of one node.
-
-    Deliberately flatter than :meth:`Node.to_dict`: omits the
-    ``end_line`` (never useful to agents), drops ``None`` fields so the
-    JSON is tight, and always includes ``short_label`` as the
-    rightmost dotted segment — cheap to compute, saves the agent from
-    doing it itself when rendering output for the user.
-    """
+    """Compact, LLM-friendly view of one node."""
     out: Dict[str, Any] = {
         "id": node.id,
         "label": node.label,

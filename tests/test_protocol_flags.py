@@ -91,12 +91,12 @@ def _call(ctx: Context, name: str, args: dict) -> dict:
 
 def test_flag_goes_to_the_writer_with_session_stream() -> None:
     seen = []
-    ctx = Context(tenant_id="t1", stream="local:abc", snapshot_version="v1",
+    ctx = Context(stream="local:abc", snapshot_version="v1",
                   flag_writer=lambda *a: seen.append(a) or "f1")
     resp = _call(ctx, "flag", {"kind": "missing_edge", "subject": "api::routes.q",
                                "detail": "query(Order) not linked", "tool": "trace"})
     assert "error" not in resp
-    assert seen == [("t1", "local:abc", "v1", {
+    assert seen == [("local:abc", "v1", {
         "kind": "missing_edge", "subject": "api::routes.q",
         "detail": "query(Order) not linked", "tool": "trace"})]
 
@@ -138,13 +138,13 @@ def test_dashboard_lists_savings_flags_and_audit(client_and_key, tmp_path: Path)
         repo = client.post("/user/repos", headers=_h(api_key), json={"name": name}).json()
         client.post(f"/user/projects/{pid}/repos/{repo['id']}", headers=_h(api_key))
 
-    store.savings.add_turn(tid, pid, tokens_saved=1500, seconds_saved=40, tool_calls=3)
+    store.savings.add_turn(pid, tokens_saved=1500, seconds_saved=40, tool_calls=3)
     rows = {p["id"]: p for p in client.get("/user/projects", headers=_h(api_key)).json()}
     assert rows[pid]["savings"]["tokens_saved"] == 1500
 
-    store.flags.put(tid, kind="missing_node", subject="api::models.Order",
+    store.flags.put(kind="missing_node", subject="api::models.Order",
                    stream=project_stream(pid))
-    store.flags.put(tid, kind="other", subject="elsewhere", stream="local:zzz")
+    store.flags.put(kind="other", subject="elsewhere", stream="local:zzz")
     flags = client.get(f"/user/projects/{pid}/flags", headers=_h(api_key)).json()
     assert [f["subject"] for f in flags] == ["api::models.Order"]
 
@@ -152,7 +152,7 @@ def test_dashboard_lists_savings_flags_and_audit(client_and_key, tmp_path: Path)
     assert empty["version"] is None and empty["chains"] == []
 
     payload = _scan_workspace_to_payload(_stack(tmp_path))
-    store.snapshots.put(tid, "shop1", payload, stream=project_stream(pid))
+    store.snapshots.put("shop1", payload, stream=project_stream(pid))
     audit = client.get(f"/user/projects/{pid}/audit", headers=_h(api_key)).json()
     assert audit["version"] == "shop1"
     assert {c["route"] for c in audit["chains"]} >= {"GET /orders", "POST /orders"}

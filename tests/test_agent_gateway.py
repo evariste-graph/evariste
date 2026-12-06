@@ -29,7 +29,7 @@ def _tiny_payload() -> dict:
 
 @pytest.fixture
 def agent_app(tmp_path: Path):
-    store = Store(db_path=tmp_path / "tenants.db")
+    store = Store(db_path=tmp_path / "workspace.db")
     cache = GraphCache(max_entries=8)
     events = EventStore()
     app = FastAPI()
@@ -39,8 +39,7 @@ def agent_app(tmp_path: Path):
 
 
 def test_agent_turn_requires_snapshot(agent_app) -> None:
-    store, _cache, client = agent_app
-    _tenant, raw_key = store.tenants.create()
+    _store, _cache, client = agent_app
     r = client.post(
         "/v1/agent/turn",
         json={
@@ -49,23 +48,18 @@ def test_agent_turn_requires_snapshot(agent_app) -> None:
             "llm_api_key": "sk-test-fake-not-sent",
             "messages": [{"role": "user", "content": "hi"}],
         },
-        headers={"Authorization": f"Bearer {raw_key}"},
     )
     assert r.status_code == 400
     assert "snapshot" in r.json()["detail"]
 
 
 def test_agent_turn_openai_happy_path(agent_app) -> None:
-    store, _cache, client = agent_app
-    _tenant, raw_key = store.tenants.create()
+    _store, _cache, client = agent_app
     pl = _tiny_payload()
     vr = client.post(
         "/v1/scan",
         json=pl,
-        headers={
-            "Authorization": f"Bearer {raw_key}",
-            "X-Evariste-Version": canonical_version(pl),
-        },
+        headers={"X-Evariste-Version": canonical_version(pl)},
     )
     assert vr.status_code == 201, vr.text
 
@@ -83,7 +77,6 @@ def test_agent_turn_openai_happy_path(agent_app) -> None:
                 "messages": [{"role": "user", "content": "Summarize the project."}],
                 "max_tool_rounds": 3,
             },
-            headers={"Authorization": f"Bearer {raw_key}"},
         )
     assert r.status_code == 200, r.text
     body = r.json()
@@ -99,16 +92,12 @@ def test_agent_turn_openai_happy_path(agent_app) -> None:
 
 
 def test_agent_turn_invokes_tool_then_stops(agent_app) -> None:
-    store, _cache, client = agent_app
-    _tenant, raw_key = store.tenants.create()
+    _store, _cache, client = agent_app
     pl = _tiny_payload()
     vr = client.post(
         "/v1/scan",
         json=pl,
-        headers={
-            "Authorization": f"Bearer {raw_key}",
-            "X-Evariste-Version": canonical_version(pl),
-        },
+        headers={"X-Evariste-Version": canonical_version(pl)},
     )
     assert vr.status_code == 201, vr.text
 
@@ -131,7 +120,6 @@ def test_agent_turn_invokes_tool_then_stops(agent_app) -> None:
                 "messages": [{"role": "user", "content": "Who are you?"}],
                 "max_tool_rounds": 6,
             },
-            headers={"Authorization": f"Bearer {raw_key}"},
         )
     assert r.status_code == 200, r.text
     body = r.json()
@@ -140,27 +128,22 @@ def test_agent_turn_invokes_tool_then_stops(agent_app) -> None:
 
 
 def test_invoke_tool(agent_app) -> None:
-    store, _cache, client = agent_app
-    _tenant, raw_key = store.tenants.create()
+    _store, _cache, client = agent_app
     pl = _tiny_payload()
     vr = client.post(
         "/v1/scan",
         json=pl,
-        headers={
-            "Authorization": f"Bearer {raw_key}",
-            "X-Evariste-Version": canonical_version(pl),
-        },
+        headers={"X-Evariste-Version": canonical_version(pl)},
     )
     assert vr.status_code == 201, vr.text
 
     with patch(
-        "evariste.api.routers.agent_gateway.invoke_tool_for_tenant",
+        "evariste.api.routers.agent_gateway.invoke_tool",
         return_value="stub-tool-text",
     ):
         r = client.post(
             "/v1/agent/invoke-tool",
             json={"name": "compass", "arguments": {}},
-            headers={"Authorization": f"Bearer {raw_key}"},
         )
     assert r.status_code == 200, r.text
     assert r.json() == {"ok": True, "text": "stub-tool-text"}
@@ -168,12 +151,11 @@ def test_invoke_tool(agent_app) -> None:
 
 def _scanned(agent_app):
     store, cache, client = agent_app
-    tenant, raw_key = store.tenants.create()
     pl = _tiny_payload()
     vr = client.post("/v1/scan", json=pl, headers={
-        "Authorization": f"Bearer {raw_key}", "X-Evariste-Version": canonical_version(pl)})
+        "X-Evariste-Version": canonical_version(pl)})
     assert vr.status_code == 201, vr.text
-    return store, cache, tenant
+    return store, cache
 
 
 def test_a_long_tool_result_is_cut_with_a_way_to_read_the_rest() -> None:
@@ -197,7 +179,7 @@ def test_old_results_become_stubs_in_one_batch_past_the_threshold() -> None:
 
 
 def test_a_long_turn_stops_resending_old_tool_results(agent_app) -> None:
-    store, cache, tenant = _scanned(agent_app)
+    store, cache = _scanned(agent_app)
     from evariste.api.routers.agent_gateway import AgentTurnRequest, run_agent_turn
     import asyncio
 
@@ -215,7 +197,7 @@ def test_a_long_turn_stops_resending_old_tool_results(agent_app) -> None:
         asyncio.run(run_agent_turn(
             AgentTurnRequest(provider="openai", model="gpt-4o", llm_api_key="sk-fake-123",
                              messages=[{"role": "user", "content": "find foo"}], max_tool_rounds=8),
-            tenant_id=tenant.id, store=store, cache=cache, events=EventStore()))
+            store=store, cache=cache, events=EventStore()))
     last = seen[-1]
     assert max(last) <= 32_200
     assert min(last) < 500
@@ -223,7 +205,7 @@ def test_a_long_turn_stops_resending_old_tool_results(agent_app) -> None:
 
 
 def test_a_mapped_turn_does_not_send_the_change_map_twice(agent_app) -> None:
-    store, cache, tenant = _scanned(agent_app)
+    store, cache = _scanned(agent_app)
     from evariste.api.routers.agent_gateway import AgentTurnRequest, run_agent_turn
     import asyncio
 
@@ -239,7 +221,7 @@ def test_a_mapped_turn_does_not_send_the_change_map_twice(agent_app) -> None:
         asyncio.run(run_agent_turn(
             AgentTurnRequest(provider="openai", model="gpt-4o", llm_api_key="sk-fake-123",
                              messages=[{"role": "user", "content": "find foo"}]),
-            tenant_id=tenant.id, store=store, cache=cache, events=EventStore(),
+            store=store, cache=cache, events=EventStore(),
             extra_system="CHANGE MAP: foo", mapped=True))
     assert "CHANGE MAP: foo" in sent["system"] and "SECOND COPY" not in sent["system"]
     assert sent["tools"] == []

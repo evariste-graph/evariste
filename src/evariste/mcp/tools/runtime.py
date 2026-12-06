@@ -12,24 +12,9 @@ from evariste.runtime import tracer as runtime
 
 
 def _runtime_events_source(ctx: Context) -> List[dict]:
-    """Pick the right event source for runtime tools.
-
-    Three modes, in priority order:
-
-    1. ``ctx.events_store`` is set — we're the gateway, dispatching for
-       a specific tenant whose events were pushed in via
-       ``POST /v1/events``. Read from the per-tenant ring.
-    2. ``ctx.server_url`` is set — we're an "attach mode" client (the
-       legacy OSS path) and must HTTP-fetch from the user's local
-       Évariste viz server.
-    3. Otherwise — same process is being traced AND serving MCP, so
-       read the local in-memory ring directly.
-
-    Keeping this gating in one helper means the four runtime tool
-    handlers stay short and identical-looking.
-    """
-    if ctx.events_store is not None and ctx.tenant_id:
-        return ctx.events_store.events(ctx.tenant_id)
+    """Pick the right event source for runtime tools."""
+    if ctx.events_store is not None:
+        return ctx.events_store.events()
     if ctx.server_url:
         return ctx.http_get("/api/runtime/history").get("events", [])
     return runtime.events()
@@ -37,8 +22,8 @@ def _runtime_events_source(ctx: Context) -> List[dict]:
 
 def tool_list_runs(args: Dict[str, Any], ctx: Context) -> Dict[str, Any]:
     limit = clip(args.get("limit"), default=20)
-    if ctx.events_store is not None and ctx.tenant_id:
-        runs = ctx.events_store.runs(ctx.tenant_id)
+    if ctx.events_store is not None:
+        runs = ctx.events_store.runs()
     elif ctx.server_url:
         data = ctx.http_get("/api/runs")
         runs = data.get("runs", [])
@@ -49,8 +34,8 @@ def tool_list_runs(args: Dict[str, Any], ctx: Context) -> Dict[str, Any]:
 
 def tool_get_run(args: Dict[str, Any], ctx: Context) -> Dict[str, Any]:
     run_id = int(args["run_id"])
-    if ctx.events_store is not None and ctx.tenant_id:
-        events = ctx.events_store.run_events(ctx.tenant_id, run_id)
+    if ctx.events_store is not None:
+        events = ctx.events_store.run_events(run_id)
     elif ctx.server_url:
         data = ctx.http_get(f"/api/runs/{run_id}/events")
         events = data.get("events", [])
@@ -68,14 +53,7 @@ def tool_recent_events(args: Dict[str, Any], ctx: Context) -> Dict[str, Any]:
 
 
 def tool_hot_paths(args: Dict[str, Any], ctx: Context) -> Dict[str, Any]:
-    """Aggregate recent events into a per-qname summary, ranked by total time.
-
-    Implementation note: we rank by ``count * mean_duration`` (= total
-    time attributed to this qname across observed calls). That's a
-    strictly better signal than either axis alone: a function called
-    1000× for 1ms each is equally worth attention to one called once
-    for 1s.
-    """
+    """Aggregate recent events into a per-qname summary, ranked by total time."""
     limit = clip(args.get("limit"), default=20)
     events = _runtime_events_source(ctx)
 

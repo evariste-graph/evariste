@@ -1,14 +1,4 @@
-"""Run the edited apps on localhost and proxy them through the gateway.
-
-A chat turn writes into the persistent checkout. Vite / Angular /
-``dotnet watch`` then pick the files up (poll on the Fly machine,
-native watch on a laptop). The dashboard iframes
-``/user/projects/{id}/live/``.
-
-Processes are in-memory on this Fly machine. A restart forgets
-PIDs; the next Start button launches them again against the same
-checkout.
-"""
+"""Run the edited apps on localhost and proxy them through the gateway."""
 from __future__ import annotations
 
 import json
@@ -31,41 +21,35 @@ from urllib.parse import urlparse
 log = logging.getLogger(__name__)
 
 _LOCK = threading.Lock()
-_SESSIONS: Dict[Tuple[str, str], "PreviewSession"] = {}
-# Why the last preview of a project stopped, one line per repo.
-_FAILURES: Dict[Tuple[str, str], List[str]] = {}
-# Projects whose preview was started in this server boot; used to auto-resume
-# previews killed by a deploy (container restart) exactly once per boot.
-_STARTED_THIS_BOOT: set[Tuple[str, str]] = set()
+_SESSIONS: Dict[str, "PreviewSession"] = {}
+_FAILURES: Dict[str, List[str]] = {}
+_STARTED_THIS_BOOT: set[str] = set()
 _NEXT_PORT = 19000
-# Ports claimed for a Live app from pick until that app is stopped. Angular
-# binds only after a long compile — without this, a second launch can grab
-# the same port and die with "Port N is already in use".
 _RESERVED_PORTS: Set[int] = set()
 
 
-def _active_marker(tenant_id: str, project_id: str) -> Path:
+def _active_marker(project_id: str) -> Path:
     from evariste.services.repo_workspace import project_dir
 
-    return project_dir(tenant_id, project_id) / ".evariste-preview-active.json"
+    return project_dir(project_id) / ".evariste-preview-active.json"
 
 
-def _mark_active(tenant_id: str, project_id: str) -> None:
-    _STARTED_THIS_BOOT.add((tenant_id, project_id))
+def _mark_active(project_id: str) -> None:
+    _STARTED_THIS_BOOT.add(project_id)
     try:
-        marker = _active_marker(tenant_id, project_id)
+        marker = _active_marker(project_id)
         if marker.parent.is_dir():
             marker.write_text(
-                json.dumps({"tenant_id": tenant_id, "project_id": project_id}),
+                json.dumps({"project_id": project_id}),
                 encoding="utf-8",
             )
     except OSError:
         pass
 
 
-def _clear_active(tenant_id: str, project_id: str) -> None:
+def _clear_active(project_id: str) -> None:
     try:
-        marker = _active_marker(tenant_id, project_id)
+        marker = _active_marker(project_id)
         if marker.is_file():
             marker.unlink()
     except OSError:
@@ -74,38 +58,33 @@ def _clear_active(tenant_id: str, project_id: str) -> None:
 
 def resume_if_killed_by_deploy(
     store: Any,
-    tenant_id: str,
     project_id: str,
 ) -> Optional["PreviewSession"]:
-    """If a deploy restarted the server while this project's Live preview was
-    running, relaunch it automatically on first access."""
-    key = (tenant_id, project_id)
+    """If a deploy restarted the server while this project's Live preview was running, relaunch it automatically on first."""
     with _LOCK:
-        if key in _STARTED_THIS_BOOT:
-            return _SESSIONS.get(key)
-        marker = _active_marker(tenant_id, project_id)
+        if project_id in _STARTED_THIS_BOOT:
+            return _SESSIONS.get(project_id)
+        marker = _active_marker(project_id)
         if not marker.is_file():
             return None
-        _STARTED_THIS_BOOT.add(key)
+        _STARTED_THIS_BOOT.add(project_id)
     try:
         from evariste.services.project_graph import graph_with_memory
         from evariste.services.repo_workspace import ensure_workspace
         from evariste.services.views import start_live
 
-        ws = ensure_workspace(tenant_id=tenant_id, project_id=project_id, store=store)
+        ws = ensure_workspace(project_id=project_id, store=store)
         if ws is None:
             return None
-        graph, *_ = graph_with_memory(store, tenant_id, project_id)
-        start_live(ws, store, tenant_id, project_id, graph)
-        return current(tenant_id, project_id)
+        graph, *_ = graph_with_memory(store, project_id)
+        start_live(ws, store, project_id, graph)
+        return current(project_id)
     except Exception:
         log.warning("auto-resume preview after deploy failed for %s", project_id, exc_info=True)
         return None
 
 
-# Flutter apps run as their web build, shown in a phone frame: Flutter's dev
-# server needs websockets and minute-long first compiles the Live proxy does
-# not carry, so they are built, then served.
+# Flutter apps run as their web build, shown in a phone frame: Flutter's dev server needs websockets and.
 MOBILE_KINDS = ("flutter",)
 # Expo apps run natively: Metro on the server behind Expo's tunnel, opened
 # in Expo Go on a phone (QR code) or in the iOS Simulator (``evariste sim``).
@@ -154,8 +133,7 @@ class PreviewService:
 
     @property
     def upstream_base(self) -> str:
-        """Vite and Angular were started with ``base`` and serve under it; a
-        plain ``npm start`` server serves at its root."""
+        """Vite and Angular were started with ``base`` and serve under it; a plain ``npm start`` server serves at its root."""
         return self.base if self.kind in ("angular", "vite") else "/"
 
     @property
@@ -165,7 +143,6 @@ class PreviewService:
 
 @dataclass
 class PreviewSession:
-    tenant_id: str
     project_id: str
     public_base: str
     auth_token: str = ""
@@ -214,41 +191,32 @@ def routes_by_repo(graph) -> Dict[str, List[str]]:
     return out
 
 
-def current(tenant_id: str, project_id: str) -> Optional[PreviewSession]:
-    """The running preview, or ``None`` once every process has exited.
-
-    A dev server that crashed on start (missing dependencies, bad
-    config) must not leave a link to nothing; its last log line is
-    kept for :func:`failures`.
-    """
-    key = (tenant_id, project_id)
+def current(project_id: str) -> Optional[PreviewSession]:
+    """The running preview, or ``None`` once every process has exited."""
     with _LOCK:
-        session = _SESSIONS.get(key)
+        session = _SESSIONS.get(project_id)
     if session is None:
         return None
-    # Leaders may exit while children (MSBuild / ``dotnet watch`` workers)
-    # still build — keep the session until the whole process group is gone.
     if any(proc.poll() is None for proc in session.processes):
         return session
     if any(_pid_alive(svc.pid) for svc in session.services):
         return session
     with _LOCK:
-        _SESSIONS.pop(key, None)
-        _FAILURES[key] = [
+        _SESSIONS.pop(project_id, None)
+        _FAILURES[project_id] = [
             f"{svc.repo}: {_last_line(Path(svc.cwd) / '.evariste-preview' / 'preview.log')}"
             for svc in session.services
         ]
     return None
 
 
-def failures(tenant_id: str, project_id: str) -> List[str]:
+def failures(project_id: str) -> List[str]:
     with _LOCK:
-        return list(_FAILURES.get((tenant_id, project_id), []))
+        return list(_FAILURES.get(project_id, []))
 
 
 def listening(port: int) -> bool:
-    """Whether the dev server accepts connections yet. Its process is up
-    long before that: Angular compiles first, for minutes on a big app."""
+    """Whether the dev server accepts connections yet."""
     with socket.socket() as sock:
         sock.settimeout(0.3)
         return sock.connect_ex(("127.0.0.1", port)) == 0
@@ -274,12 +242,7 @@ _WAITING_RESTART = "Waiting for a file to change before restarting"
 
 
 def start_failure(svc: PreviewService) -> Optional[str]:
-    """Why a still-alive app is stuck not-ready: a compile/start failure, else None.
-
-    ``dotnet watch`` (and similar) keep the process up after a build error and
-    print that they are waiting for a file change — that must not look like
-    "starting…". Returns a short multi-line summary of the error.
-    """
+    """Why a still-alive app is stuck not-ready: a compile/start failure, else None."""
     lines = log_tail(svc, n=150)
     if not lines:
         return None
@@ -370,30 +333,23 @@ def log_since(svc: PreviewService, offset: int) -> Tuple[List[str], int]:
 
 
 def by_live_cookie(project_id: str, cookie: str) -> Optional[PreviewSession]:
-    """Resolve an iframe cookie to the running preview for this project.
-
-    Document requests (iframe ``src``, Vite's JS/CSS) cannot send
-    ``Authorization``. Start-preview sets an HttpOnly cookie whose
-    value is this session's ``auth_token``.
-    """
+    """Resolve an iframe cookie to the running preview for this project."""
     if not cookie:
         return None
     with _LOCK:
-        for (tid, pid), session in _SESSIONS.items():
-            if pid == project_id and session.auth_token and session.auth_token == cookie:
-                return session
+        session = _SESSIONS.get(project_id)
+        if session is not None and session.auth_token and session.auth_token == cookie:
+            return session
     return None
 
 
-def stop(tenant_id: str, project_id: str) -> None:
-    _clear_active(tenant_id, project_id)
+def stop(project_id: str) -> None:
+    _clear_active(project_id)
     with _LOCK:
-        session = _SESSIONS.pop((tenant_id, project_id), None)
+        session = _SESSIONS.pop(project_id, None)
     if session is None:
         return
-    # Each app runs in its own process group (``start_new_session``):
-    # ``dotnet watch`` and ``npm exec`` leave their real servers running
-    # if only the parent is signalled, so the whole group is.
+    # Each app runs in its own process group (``start_new_session``): ``dotnet watch`` and ``npm exec`` leave.
     for proc in session.processes:
         _signal_group(proc, signal.SIGTERM)
     for proc in session.processes:
@@ -407,8 +363,7 @@ def stop(tenant_id: str, project_id: str) -> None:
 
 
 def _kill_strays(root: Path, marker: str) -> List[int]:
-    """Kill ``marker`` processes still running inside ``root`` from an earlier
-    run (they hold ``obj/`` locks the new build waits on). Linux only."""
+    """Kill ``marker`` processes still running inside ``root`` from an earlier run (they hold ``obj/`` locks the new build."""
     proc_dir = Path("/proc")
     if not proc_dir.is_dir():
         return []
@@ -476,7 +431,6 @@ def _spec_for(
 
 def start(
     *,
-    tenant_id: str,
     project_id: str,
     repos: List[Tuple[str, Path]],
     public_base: str,
@@ -487,47 +441,30 @@ def start(
     repo_env: Optional[Dict[str, Dict[str, str]]] = None,
     runtime_versions: Optional[Dict[str, str]] = None,
 ) -> PreviewSession:
-    """Launch one process per app (recipe, else detect). Idempotent: all up → return it.
-
-    If Live is already running but only some apps were started (a newbie
-    pressed Run on the frontend alone), start the missing ones instead of
-    returning early — otherwise the iframe loads and every ``/_api/0/…``
-    call 502s with "no backend in this preview serves …" (issue
-    EVARISTE-API-5).
-
-    With several frontends each is served under ``{public_base}{slug}/``;
-    a single one keeps ``public_base``. ``routes`` (repo → the routes the
-    graph found in it) lets the proxy send each API call to the backend
-    that serves it. ``env`` is added to a minimal environment; the
-    server's own variables are never passed down. ``repo_env`` adds one
-    repo's own on top (the test databases bound to it). ``recipes`` are
-    per-repo hardcoded launch commands (Cursor-inferred + URL-tested)."""
+    """Launch one process per app (recipe, else detect)."""
     base_root = public_base if public_base.endswith("/") else public_base + "/"
     found = [(name, path, _spec_for(name, path, base_root, recipes)) for name, path in repos]
     wanted = [name for name, _path, spec in found if spec is not None]
 
-    existing = current(tenant_id, project_id)
+    existing = current(project_id)
     if existing is not None and existing.services:
         alive = [s for s in existing.services if _pid_alive(s.pid)]
         running = {s.repo for s in alive}
-        # Restart only what died or was never started. Stopping every app
-        # because one crashed used to relaunch the whole preview.
         dead = [s.repo for s in existing.services if s.repo not in running]
         missing = [n for n in wanted if n not in {s.repo for s in existing.services}]
         to_run = list(dict.fromkeys([*dead, *missing]))
         if not to_run:
             return existing
         run(
-            tenant_id=tenant_id, project_id=project_id, repos=repos,
+            project_id=project_id, repos=repos,
             only=to_run, public_base=public_base, env=env,
             routes=routes, branches=branches, recipes=recipes, repo_env=repo_env,
             runtime_versions=runtime_versions,
         )
-        return current(tenant_id, project_id) or existing
+        return current(project_id) or existing
     with _LOCK:
-        _FAILURES.pop((tenant_id, project_id), None)
+        _FAILURES.pop(project_id, None)
     session = PreviewSession(
-        tenant_id=tenant_id,
         project_id=project_id,
         public_base=public_base,
         auth_token=secrets.token_urlsafe(32),
@@ -597,22 +534,14 @@ def start(
     # Frontends first, the latest worked-on first: it is what Live shows.
     session.services.sort(key=lambda s: (not s.frontend, -s.touched))
     with _LOCK:
-        _SESSIONS[(tenant_id, project_id)] = session
+        _SESSIONS[project_id] = session
     if session.services:
-        _mark_active(tenant_id, project_id)
+        _mark_active(project_id)
     return session
-
-
-def running_projects(tenant_id: str) -> List[str]:
-    """The account's projects with a live preview up."""
-    with _LOCK:
-        keys = [k for k in _SESSIONS if k[0] == tenant_id]
-    return [p for t, p in keys if current(t, p) is not None]
 
 
 def run(
     *,
-    tenant_id: str,
     project_id: str,
     repos: List[Tuple[str, Path]],
     only: List[str],
@@ -624,11 +553,7 @@ def run(
     repo_env: Optional[Dict[str, Dict[str, str]]] = None,
     runtime_versions: Optional[Dict[str, str]] = None,
 ) -> List[str]:
-    """Start the apps of the ``only`` repos, or restart them if they run,
-    leaving the preview's other apps as they are. A preview that is not
-    running starts with just these. ``repos`` is every repo Live reads, so
-    a frontend gets the same path a full start would give it. Returns one
-    line per repo it could not run, saying why."""
+    """Start the apps of the ``only`` repos, or restart them if they run, leaving the preview's other apps as they are."""
     base_root = public_base if public_base.endswith("/") else public_base + "/"
     from evariste.services import live_urls as _lu
     from evariste.services.environment import repo_default_env
@@ -664,15 +589,15 @@ def run(
         many_fronts=many_fronts,
     )
     _lu.attach_hosts(_svc_plan, env)
-    session = current(tenant_id, project_id)
+    session = current(project_id)
     if session is None:
-        session = PreviewSession(tenant_id=tenant_id, project_id=project_id,
+        session = PreviewSession(project_id=project_id,
                                  public_base=public_base, auth_token=secrets.token_urlsafe(32),
                                  runtime_versions=dict(runtime_versions or {}))
     elif runtime_versions:
         session.runtime_versions.update(runtime_versions)
     with _LOCK:
-        _FAILURES.pop((tenant_id, project_id), None)
+        _FAILURES.pop(project_id, None)
     problems: List[str] = []
     for name in only:
         if name not in found:
@@ -706,22 +631,22 @@ def run(
         session.services.append(svc)
     session.services.sort(key=lambda s: (not s.frontend, -s.touched))
     with _LOCK:
-        _SESSIONS[(tenant_id, project_id)] = session
+        _SESSIONS[project_id] = session
     if session.services:
-        _mark_active(tenant_id, project_id)
+        _mark_active(project_id)
     return problems
 
 
-def stop_apps(tenant_id: str, project_id: str, repos: List[str]) -> None:
+def stop_apps(project_id: str, repos: List[str]) -> None:
     """Stop these repos' apps; the preview ends with its last app."""
-    session = current(tenant_id, project_id)
+    session = current(project_id)
     if session is None:
         return
     for svc in [s for s in session.services if s.repo in repos]:
         _end(session, svc)
         session.services.remove(svc)
     if not session.services:
-        stop(tenant_id, project_id)
+        stop(project_id)
 
 
 def _end(session: PreviewSession, svc: PreviewService) -> None:
@@ -784,9 +709,7 @@ def _launch(session: PreviewSession, name: str, path: Path, spec: "_Spec", base:
     proc_env["ASPNETCORE_URLS"] = f"http://127.0.0.1:{port}"
     proc_env["DOTNET_CLI_TELEMETRY_OPTOUT"] = "1"
     proc_env["DOTNET_NOLOGO"] = "1"
-    # A reused MSBuild node outlives the app that started it and serves the
-    # next app's build; stopping that first app kills the node mid-build and
-    # the other one waits forever at "Determining projects to restore".
+    # A reused MSBuild node outlives the app that started it and serves the next app's build; stopping that.
     proc_env["MSBUILDDISABLENODEREUSE"] = "1"
     proc_env["DOTNET_CLI_USE_MSBUILD_SERVER"] = "0"
     proc_env.setdefault("DOTNET_gcServer", "0")
@@ -795,9 +718,7 @@ def _launch(session: PreviewSession, name: str, path: Path, spec: "_Spec", base:
         proc_env.setdefault("NODE_OPTIONS", "--max-old-space-size=768")
     # On the data volume, so a deploy does not wipe every restored package.
     proc_env.setdefault("NUGET_PACKAGES", str(tools_dir() / "nuget"))
-    # The app is seen in Live, never in a tab of the machine's browser:
-    # ``BROWSER`` for Node tools, the other for a launch profile's
-    # ``launchBrowser`` (Swagger) under ``dotnet watch``.
+    # The app is seen in Live, never in a tab of the machine's browser: ``BROWSER`` for Node tools, the other.
     proc_env["BROWSER"] = "none"
     proc_env["DOTNET_WATCH_SUPPRESS_LAUNCH_BROWSER"] = "1"
     if spec.kind in MOBILE_KINDS:
@@ -877,8 +798,7 @@ def _needs_restart(files: List[str]) -> bool:
 
 
 def _clear_install_markers(root: Path) -> None:
-    """Drop install markers so ``with_install`` / ``_with_python_env`` runs
-    ``npm install`` or ``pip install`` on the relaunched process."""
+    """Drop install markers so ``with_install`` / ``_with_python_env`` runs ``npm install`` or ``pip install`` on the."""
     modules = root / "node_modules"
     if modules.is_dir():
         for mark in _INSTALL_MARKS:
@@ -895,14 +815,7 @@ def _clear_install_markers(root: Path) -> None:
 def _replace_service(
     session: PreviewSession, old: PreviewService, fresh: PreviewService,
 ) -> None:
-    """Swap ``old`` for ``fresh`` in ``session.services``.
-
-    ``_launch`` calls ``_evict_port(svc.port)`` which removes ``old`` from
-    ``session.services`` before returning ``fresh``; a concurrent ``stop`` /
-    ``stop_repos`` can also shrink ``session.services``. Replacing by identity
-    or repo name (and appending when ``old`` was already removed) avoids both
-    ``IndexError`` and overwriting a sibling service's slot.
-    """
+    """Swap ``old`` for ``fresh`` in ``session.services``."""
     with _LOCK:
         for idx, existing in enumerate(session.services):
             if existing is old or existing.repo == fresh.repo:
@@ -912,7 +825,6 @@ def _replace_service(
 
 
 def sync_after_edit(
-    tenant_id: str,
     project_id: str,
     *,
     changed_files: Optional[Dict[str, List[str]]] = None,
@@ -920,24 +832,14 @@ def sync_after_edit(
     branches: Optional[Dict[str, str]] = None,
     env: Optional[Dict[str, str]] = None,
 ) -> int:
-    """Refresh a running preview after chat edits land.
-
-    - Pure source edits on a hot-reload dev server (``uvicorn --reload``,
-      ``vite``, ``ng serve``, ``dotnet watch``): keep the process running
-      so it hot-reloads in place; only refresh ``routes``, ``sha``,
-      ``branch``, and ``touched``.
-    - Dependency changes (``package.json``, ``pyproject.toml``,
-      ``requirements.txt``), build-config / ``.env`` changes, mobile web
-      builds, or a crashed process: clear install markers if dependencies
-      changed and relaunch only the affected repo on its same port.
-    """
-    session = current(tenant_id, project_id)
+    """Refresh a running preview after chat edits land."""
+    session = current(project_id)
     if session is None:
         return 0
     changed = changed_files or {}
     restarted = 0
     for svc in list(session.services):
-        if current(tenant_id, project_id) is not session:
+        if current(project_id) is not session:
             break
         path = Path(svc.cwd)
         repo_files = changed.get(svc.repo) or []
@@ -979,17 +881,12 @@ def sync_after_edit(
 
 
 def reapply_env(
-    tenant_id: str,
     project_id: str,
     env: Optional[Dict[str, str]],
     recipes: Optional[Dict[str, Any]] = None,
 ) -> int:
-    """Relaunch every Live process with a new env (same ports).
-
-    Child processes only see env at spawn time — sealing credentials after
-    Start would otherwise leave the old ConnectionStrings in memory.
-    """
-    session = current(tenant_id, project_id)
+    """Relaunch every Live process with a new env (same ports)."""
+    session = current(project_id)
     if session is None or not session.services:
         return 0
     from evariste.services import live_urls as _lu
@@ -1005,7 +902,7 @@ def reapply_env(
     _lu.attach_hosts(_svc_plan, bag)
     restarted = 0
     for svc in list(session.services):
-        if current(tenant_id, project_id) is not session:
+        if current(project_id) is not session:
             break
         path = Path(svc.cwd)
         _end(session, svc)
@@ -1026,33 +923,6 @@ def reapply_env(
     return restarted
 
 
-def rebuild_mobile(tenant_id: str, project_id: str,
-                   recipes: Optional[Dict[str, Any]] = None) -> int:
-    """Rebuild the running preview's mobile apps, which serve a build and
-    do not reload edits. Each keeps its port, so its Live URL holds.
-    Returns how many were relaunched."""
-    session = current(tenant_id, project_id)
-    if session is None:
-        return 0
-    done = 0
-    for svc in list(session.services):
-        if current(tenant_id, project_id) is not session:
-            break
-        if svc.kind not in MOBILE_KINDS:
-            continue
-        _end(session, svc)
-        path = Path(svc.cwd)
-        spec = _spec_for(svc.repo, path, svc.base or "/", recipes) or detect(path, svc.base)
-        if spec is None:
-            continue
-        fresh = _launch(session, svc.repo, path, spec, svc.base, session.envs.get(svc.repo, {}),
-                        routes=svc.routes, branch=svc.branch, port=svc.port)
-        if fresh is not None:
-            _replace_service(session, svc, fresh)
-            done += 1
-    return done
-
-
 @dataclass
 class _Spec:
     kind: str
@@ -1061,8 +931,7 @@ class _Spec:
     port: Optional[int] = None
 
     def cmd_for(self, port: int, base: str = "") -> List[str]:
-        """Fill ``{port}`` and ``{base}``. ``base`` is the Live path this
-        frontend is served under (root or ``…/slug/`` when several frontends)."""
+        """Fill ``{port}`` and ``{base}``."""
         pub = base if not base or base.endswith("/") else base + "/"
         out = []
         for bit in self.cmd_template:
@@ -1071,12 +940,7 @@ class _Spec:
 
 
 def detect(root: Path, public_base: str) -> Optional[_Spec]:
-    """Pick a hot-reload command for this checkout.
-
-    Frontend templates keep the literal ``{base}`` placeholder; :meth:`_Spec.cmd_for`
-    (and recipe launch) fill the real Live path so one recipe works for a
-    single-app ``/p/{hash}/`` or a multi-app ``/p/{hash}/{slug}/``.
-    """
+    """Pick a hot-reload command for this checkout."""
     if (root / "angular.json").is_file() and shutil.which("npx"):
         return _Spec(
             kind="angular",
@@ -1147,9 +1011,7 @@ def detect(root: Path, public_base: str) -> Optional[_Spec]:
     return None
 
 
-# --------------------------------------------------------------------------- #
-# Mobile apps: Expo natively (Expo Go), Flutter as its web build              #
-# --------------------------------------------------------------------------- #
+# Mobile apps: Expo natively (Expo Go), Flutter as its web build
 
 MOBILE_OUT = ".evariste-preview/web"
 # Older Évariste wrote this app config for Expo's web build; a native run
@@ -1183,10 +1045,7 @@ def _drop_web_config(root: Path) -> None:
 
 
 def native_url(svc: PreviewService) -> Optional[str]:
-    """The ``exp://`` address Expo Go opens, once the tunnel is up.
-
-    Without a terminal Expo prints no URL; Metro's manifest names the host
-    it is reached at, the tunnel's once it is connected."""
+    """The ``exp://`` address Expo Go opens, once the tunnel is up."""
     if not svc.native:
         return None
     if svc.tunnel:
@@ -1219,8 +1078,7 @@ def expo_sdk(root: Path) -> Optional[str]:
 
 
 def tools_dir() -> Path:
-    """Where Évariste keeps SDKs it fetches (Flutter): the data volume on
-    the server, the user's Évariste folder elsewhere."""
+    """Where Évariste keeps SDKs it fetches (Flutter): the data volume on the server, the user's Évariste folder elsewhere."""
     override = os.environ.get("EVARISTE_TOOLS_DIR")
     if override:
         return Path(override)
@@ -1236,28 +1094,6 @@ def ensure_dotnet(version: str = "8.0") -> Tuple[str, Path, Dict[str, str]]:
     root, env = rt.ensure("dotnet", version)
     ef = rt.dotnet_ef_path(version)
     return str(root / "dotnet"), ef, env
-
-
-def _dotnet_cmd(web: Path, version: str = "8.0") -> List[str]:
-    """Run ``dotnet watch run`` with the project's chosen .NET channel."""
-    try:
-        ensure_dotnet(version)
-    except RuntimeError:
-        pass  # script below still self-heals on first Live start
-    sdk = tools_dir() / "dotnet" / version
-    proj = shlex.quote(str(web))
-    sdk_q = shlex.quote(str(sdk))
-    bin_q = shlex.quote(str(sdk / "dotnet"))
-    channel_q = shlex.quote(version)
-    script = (
-        f"D={bin_q}; "
-        f'if [ ! -x "$D" ]; then echo "Fetching the .NET {version} SDK (first run only)…"; '
-        f"mkdir -p {sdk_q} && "
-        f"curl -fsSL https://dot.net/v1/dotnet-install.sh | bash -s -- --channel {channel_q} --install-dir {sdk_q} || exit 1; fi; "
-        f'export DOTNET_ROOT={sdk_q}; '
-        f'exec "$D" watch run --no-launch-profile --project {proj} --urls http://127.0.0.1:{{port}}'
-    )
-    return ["sh", "-c", script]
 
 
 def _flutter_cmd() -> List[str]:
@@ -1285,8 +1121,7 @@ def _is_flutter_app(root: Path) -> bool:
 
 
 def prepare_mobile(root: Path, kind: str) -> None:
-    """Files a mobile app's web build needs that its repo does not carry,
-    each listed in ``.git/info/exclude`` so it never reads as a change."""
+    """Files a mobile app's web build needs that its repo does not carry, each listed in ``.git/info/exclude`` so it never."""
     local: List[str] = []
     if kind == "flutter" and not (root / "web").is_dir():
         local.append("web/")
@@ -1314,12 +1149,7 @@ def _installed(modules: Path) -> bool:
 
 
 def with_install(root: Path, cmd: List[str]) -> List[str]:
-    """Prefix a Node dev server with a dependency install when needed.
-
-    A fresh checkout has no ``node_modules``; ``npx vite`` would then
-    fetch a bare vite that cannot load the project's config. The
-    install runs inside the same process so start stays non-blocking.
-    """
+    """Prefix a Node dev server with a dependency install when needed."""
     if not (root / "package.json").is_file() or _installed(root / "node_modules"):
         return cmd
     install = "npm ci" if (root / "package-lock.json").is_file() else "npm install"
@@ -1330,8 +1160,7 @@ def with_install(root: Path, cmd: List[str]) -> List[str]:
 
 
 def declared_env(root: Path) -> Dict[str, str]:
-    """Development variables the repo itself commits under ``pyproject.toml``'s
-    ``[tool.evariste.env]``. Secrets live in ignored ``.env`` files, never here."""
+    """Development variables the repo itself commits under ``pyproject.toml``'s ``[tool.evariste.env]``."""
     cfg = root / "pyproject.toml"
     if not cfg.is_file():
         return {}
@@ -1349,8 +1178,7 @@ def declared_env(root: Path) -> Dict[str, str]:
 
 
 def declared_ports(root: Path) -> List[int]:
-    """The localhost ports an app's own config runs it on (ASP.NET
-    ``launchSettings.json``), which its frontends tend to call."""
+    """The localhost ports an app's own config runs it on (ASP.NET ``launchSettings.json``), which its frontends tend to call."""
     ports: List[int] = []
     for settings in root.glob("**/Properties/launchSettings.json"):
         if any(part in _WALK_SKIP for part in settings.parts):
@@ -1363,9 +1191,7 @@ def declared_ports(root: Path) -> List[int]:
 
 
 def _route_score(template: str, path: str) -> int:
-    """How well ``path`` matches a route ("GET /users/{id}"): the number of
-    literal segments that match, or -1. ``{x}`` takes one segment, a
-    ``{*rest}`` / ``{**rest}`` the remainder. ASP.NET routes ignore case."""
+    """How well ``path`` matches a route ("GET /users/{id}"): the number of literal segments that match, or -1."""
     route = template.split(" ", 1)[-1]
     if "://" in route:
         return -1
@@ -1440,10 +1266,7 @@ def pick_backend(session: PreviewSession, port: int, path: str) -> Optional[Prev
 
 
 def pick_frontend(session: PreviewSession, path: str) -> Tuple[Optional[PreviewService], str]:
-    """The frontend a ``/live/…`` path belongs to and the rest of the path.
-    With several frontends the first segment is the app's slug; anything
-    else goes to one already listening (a finished compile beats one still
-    building), then any alive pid, then the first listed."""
+    """The frontend a ``/live/…`` path belongs to and the rest of the path."""
     fronts = session.frontends
     if len(fronts) > 1:
         head, _, rest = path.partition("/")
@@ -1457,17 +1280,7 @@ def pick_frontend(session: PreviewSession, path: str) -> Tuple[Optional[PreviewS
 
 
 def api_shim(api_base: str, routes: List[str]) -> str:
-    """A script for the previewed page: API calls go to this preview's
-    backends, not to localhost (nothing there for the viewer) nor to the
-    app's production URLs. A localhost URL always goes through the proxy;
-    a remote one only when its path is a route of one of the backends, so
-    payment pages, maps and CDNs are left alone.
-
-    Also presents the app under a virtual ``/`` basename: React Router and
-    friends see ``location.pathname === '/'`` while the browser stays on
-    ``/p/{hash}/…``. Without that, SPAs that never set ``basename`` paint a
-    blank screen under the permanent Live path (Acme).
-    """
+    """A script for the previewed page: API calls go to this preview's backends, not to localhost (nothing there for the."""
     patterns = sorted({_route_regex(r) for r in routes if "://" not in r})
     live = api_base.rsplit(API_SEGMENT, 1)[0]
     return (
@@ -1497,9 +1310,7 @@ def api_shim(api_base: str, routes: List[str]) -> str:
         "globalThis.__ev_loc__=LP;"
         "globalThis.__ev_loc=function(x){return(x===window.location||x===document.location)?LP:x};"
         "function to(u){try{var x=new URL(u,location.href)}catch(e){return u}"
-        # ``fetch('/api/x')`` meant the app's own server (its dev proxy);
-        # here that origin is Évariste, so it goes to the preview's backend.
-        # Use the real (unstripped) pathname for routing to backends.
+        # ``fetch('/api/x')`` meant the app's own server (its dev proxy); here that origin is Évariste, so it goes.
         "var real=x.pathname;"
         "if(x.origin===location.origin){"
         "if(real.indexOf(LIVE)===0||real.indexOf('/_api/')!==-1||real.indexOf('/p/')===0)return u;"
@@ -1532,9 +1343,7 @@ def api_shim(api_base: str, routes: List[str]) -> str:
         "var h=a.getAttribute('href');if(!h||h[0]==='#'||/^(mailto|tel|javascript):/i.test(h))return;"
         "var n=full(h);if(n===h||n===a.href)return;"
         "e.preventDefault();location.assign(n)},false);"
-        # ``../../assets/x.png`` works at a site's root, where the climb stops
-        # at ``/``; under the proxy path it climbs out of the app. From the
-        # app's base it is what the app meant.
+        # ``../../assets/x.png`` works at a site's root, where the climb stops at ``/``; under the proxy path it.
         "var UP=/^(\\.\\.\\/)+/;"
         "function fix(el){var s=el.getAttribute&&el.getAttribute('src');if(!s)return;"
         "if(UP.test(s))return el.setAttribute('src',document.baseURI.replace(/[^/]*$/,'')+s.replace(UP,''));"
@@ -1594,10 +1403,7 @@ _VITE_DEP_URL_RE = re.compile(r"(/node_modules/\.vite/deps/[^\"'\s?]+\?v=[A-Za-z
 
 
 def rewrite_js(js: str) -> str:
-    """Route ``location.pathname`` / ``href`` / ``assign`` / ``replace`` in
-    previewed JS modules through ``globalThis.__ev_loc`` so routers without a
-    ``basename`` (Wouter, React Router, Auth0) see ``/`` while the browser
-    stays on ``/p/{hash}/…``. Also busts stale ``immutable`` Vite dep caches."""
+    """Route ``location.pathname`` / ``href`` / ``assign`` / ``replace`` in previewed JS modules through."""
     out = _JS_LOC_RE.sub(
         r"(globalThis.__ev_loc?globalThis.__ev_loc(\1):\1).\2",
         js,
@@ -1620,8 +1426,7 @@ _BASE_HREF = re.compile(r'<base\s+href="[^"]*"\s*/?>', re.I)
 
 
 def rewrite_html(html: str, public_base: str, shim: str) -> str:
-    """Point the page's ``<base href>`` at its proxy path and run the shim
-    before the app's own scripts."""
+    """Point the page's ``<base href>`` at its proxy path and run the shim before the app's own scripts."""
     base = f'<base href="{public_base}">'
     html = _BASE_HREF.sub(base, html, count=1) if _BASE_HREF.search(html) else html
     m = re.search(r"<head[^>]*>", html, re.I)
@@ -1686,8 +1491,7 @@ def _repo_python(root: Path) -> Optional[str]:
 
 
 def _python_requirements(root: Path) -> Optional[List[str]]:
-    """``pip install`` arguments for the repo's dependencies, or ``None``
-    when it declares none Évariste can read."""
+    """``pip install`` arguments for the repo's dependencies, or ``None`` when it declares none Évariste can read."""
     if (root / "requirements.txt").is_file():
         return ["-r", "requirements.txt"]
     pyproject = root / "pyproject.toml"
@@ -1705,9 +1509,7 @@ def _python_requirements(root: Path) -> Optional[List[str]]:
 
 
 def _with_python_env(root: Path, asgi: str) -> Optional[List[str]]:
-    """Create Évariste's interpreter for the repo, install its dependencies
-    and run uvicorn, in one process so start stays non-blocking. The ready
-    marker is written only after the install, so a failed one runs again."""
+    """Create Évariste's interpreter for the repo, install its dependencies and run uvicorn, in one process so start stays."""
     reqs = _python_requirements(root)
     python3 = shutil.which("python3")
     if reqs is None or python3 is None:
@@ -1745,12 +1547,7 @@ def _web_csproj(root: Path) -> Optional[Path]:
 
 
 def rewrite_location(location: str, public_base: str) -> str:
-    """Map localhost 302s onto the Fly proxy path.
-
-    Vite and Angular often redirect to ``http://127.0.0.1:port/…``.
-    An embedded preview iframe would follow that and leave the
-    dashboard. Keep the host as the proxy prefix.
-    """
+    """Map localhost 302s onto the Fly proxy path."""
     parsed = urlparse(location)
     host = (parsed.hostname or "").lower()
     if host not in {"127.0.0.1", "localhost", "::1"}:
@@ -1917,13 +1714,7 @@ def _evict_port(port: int) -> None:
 
 
 def _pid_alive(pid: int) -> bool:
-    """Whether the preview process (or its ``start_new_session`` group) lives.
-
-    Live launches each app in its own session (``pid == pgid``). ``dotnet
-    watch`` / MSBuild often leave the session leader and keep building in
-    children — counting only the leader made the UI say ``stopped`` while
-    logs still showed ``Determining projects to restore…``.
-    """
+    """Whether the preview process (or its ``start_new_session`` group) lives."""
     # A child that exited stays a zombie until reaped, and a zombie still
     # answers signal 0; reap it here so a truly dead app reads as dead.
     try:

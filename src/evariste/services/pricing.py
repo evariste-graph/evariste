@@ -82,10 +82,7 @@ def call_cost(
     model: str, input_tokens: int, output_tokens: int,
     cache_read: int = 0, cache_write: int = 0,
 ) -> float:
-    """Vendor cost in USD for one completion call.
-
-    ``cache_read`` and ``cache_write`` are parts of ``input_tokens``.
-    """
+    """Vendor cost in USD for one completion call."""
     pair = price_for(model)
     if pair is None:
         return 0.0
@@ -99,9 +96,7 @@ def call_cost(
 
 
 def turn_cost(model: str, calls: Iterable[Mapping[str, float]]) -> Tuple[int, int, float]:
-    """Sum a turn's ``usage_log``: (input tokens, output tokens, vendor USD).
-    A call that states its own cost (``cost_usd``, from OpenRouter) is taken
-    at that cost; the others are priced from the table."""
+    """Sum a turn's ``usage_log``: (input tokens, output tokens, vendor USD)."""
     t_in = t_out = 0
     cost = 0.0
     for call in calls:

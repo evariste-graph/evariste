@@ -1,8 +1,4 @@
-"""Command-line entry points: ``evariste``, ``evariste-mcp``, ``evariste-server``.
-
-Binaries installed before the package split call ``evariste.cli:<name>``;
-these wrappers keep them working without a reinstall.
-"""
+"""Command-line entry points: ``evariste``, ``evariste-mcp``, ``evariste-server``."""
 
 
 def tool_main(*args, **kwargs):

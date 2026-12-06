@@ -1,10 +1,4 @@
-"""Per-project language SDK versions — detect, pick, install under ``tools_dir``.
-
-Same shape for every language: options list, detected version from the
-checkout, chosen (manual or detected) version, whether that build is on disk.
-Installs are versioned (``/data/tools/dotnet/8.0``, ``…/node/22``, …) so two
-projects can use different majors on one machine.
-"""
+"""Per-project language SDK versions — detect, pick, install under ``tools_dir``."""
 from __future__ import annotations
 
 import json
@@ -168,13 +162,12 @@ def _detect_flutter(root: Path) -> Optional[str]:
     return None
 
 
-def chosen_versions(store: Any, tenant_id: str, project_id: str,
+def chosen_versions(store: Any, project_id: str,
                     roots: Optional[List[Path]] = None) -> Dict[str, Dict[str, Any]]:
     """One row per language present in the project (or overridden)."""
-    saved = store.runtimes.get(tenant_id, project_id)
+    saved = store.runtimes.get(project_id)
     detected = detect_in(roots or [])
     rows: Dict[str, Dict[str, Any]] = {}
-    # Same picker for every language — always list the catalogue.
     for lang, meta in LANGUAGES.items():
         manual = (saved.get(lang) or {}).get("version") if isinstance(saved.get(lang), dict) else None
         det = detected.get(lang)
@@ -194,16 +187,16 @@ def chosen_versions(store: Any, tenant_id: str, project_id: str,
     return rows
 
 
-def view_for(store: Any, tenant_id: str, project_id: str,
+def view_for(store: Any, project_id: str,
              roots: Optional[List[Path]] = None) -> Dict[str, Any]:
-    rows = chosen_versions(store, tenant_id, project_id, roots)
+    rows = chosen_versions(store, project_id, roots)
     return {"runtimes": list(rows.values())}
 
 
-def put_versions(store: Any, tenant_id: str, project_id: str,
+def put_versions(store: Any, project_id: str,
                  versions: Dict[str, str]) -> Dict[str, Any]:
     """Persist manual picks. Empty string clears the override (back to detect)."""
-    current = store.runtimes.get(tenant_id, project_id)
+    current = store.runtimes.get(project_id)
     next_map = dict(current)
     for lang, ver in versions.items():
         if lang not in LANGUAGES:
@@ -215,13 +208,13 @@ def put_versions(store: Any, tenant_id: str, project_id: str,
         if ver not in LANGUAGES[lang]["options"]:
             raise ValueError(f"{lang}: {ver!r} is not a supported version")
         next_map[lang] = {"version": ver, "source": "manual"}
-    store.runtimes.put(tenant_id, project_id, next_map)
+    store.runtimes.put(project_id, next_map)
     return next_map
 
 
-def version_for(store: Any, tenant_id: str, project_id: str, language: str,
+def version_for(store: Any, project_id: str, language: str,
                 roots: Optional[List[Path]] = None) -> str:
-    rows = chosen_versions(store, tenant_id, project_id, roots)
+    rows = chosen_versions(store, project_id, roots)
     if language in rows:
         return rows[language]["version"]
     return LANGUAGES[language]["default"]
@@ -247,9 +240,9 @@ def ensure(language: str, version: str) -> Tuple[Path, Dict[str, str]]:
     return root, _env_for(language, version, root)
 
 
-def ensure_for_project(store: Any, tenant_id: str, project_id: str, language: str,
+def ensure_for_project(store: Any, project_id: str, language: str,
                        roots: Optional[List[Path]] = None) -> Tuple[Path, Dict[str, str]]:
-    ver = version_for(store, tenant_id, project_id, language, roots)
+    ver = version_for(store, project_id, language, roots)
     return ensure(language, ver)
 
 

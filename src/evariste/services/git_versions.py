@@ -1,16 +1,4 @@
-"""Branches and versions of a project's checkout, and keeping them in step.
-
-Three things can each sit on a different version of a repo: the
-checkout the chat edits, the graph (the last scan) and the live
-preview (which runs the checkout). This module says where each one
-is, fetches what the remote has, and moves the checkout, one repo or
-all of them, to a branch or to the remote's latest. After a move the
-caller rebuilds the graph and checks the frontends still reach a
-route (:func:`validate`), so a switch is never blind.
-
-The clones are shallow: fetching keeps ``FETCH_DEPTH`` commits per
-branch, plenty for "what changed lately" and for fast-forwards.
-"""
+"""Branches and versions of a project's checkout, and keeping them in step."""
 from __future__ import annotations
 
 import json
@@ -82,8 +70,7 @@ class RepoVersions:
 
 
 def fetched_at(path: Path) -> Optional[float]:
-    """When the remote was last fetched; git rewrites ``FETCH_HEAD`` on
-    each fetch, so this survives restarts."""
+    """When the remote was last fetched; git rewrites ``FETCH_HEAD`` on each fetch, so this survives restarts."""
     try:
         return (path / ".git" / "FETCH_HEAD").stat().st_mtime
     except OSError:
@@ -91,9 +78,7 @@ def fetched_at(path: Path) -> Optional[float]:
 
 
 def fetch(path: Path) -> None:
-    """Fetch every branch head of ``origin`` (shallow). A failed fetch
-    leaves the last known remote refs, and ``fetched_at`` says how old
-    they are."""
+    """Fetch every branch head of ``origin`` (shallow)."""
     try:
         _git_check(path, ["fetch", "--prune", f"--depth={FETCH_DEPTH}", "origin",
                           "+refs/heads/*:refs/remotes/origin/*"])
@@ -115,8 +100,7 @@ def _commits(path: Path, ref: str, limit: int) -> List[Commit]:
 
 
 def changes(path: Path) -> List[Tuple[str, str]]:
-    """Uncommitted ``(status, path)`` rows, leaving out Évariste's own
-    local files (clones made before they were excluded still list them)."""
+    """Uncommitted ``(status, path)`` rows, leaving out Évariste's own local files (clones made before they were excluded."""
     rows = _git_ok(path, ["status", "--porcelain"]).splitlines()
     out: List[Tuple[str, str]] = []
     for row in rows:
@@ -137,8 +121,7 @@ def _changes(path: Path) -> List[str]:
 
 
 def discard(path: Path) -> None:
-    """Throw away uncommitted edits: tracked files go back to HEAD, and
-    new files are removed. Évariste's local directories stay."""
+    """Throw away uncommitted edits: tracked files go back to HEAD, and new files are removed. Évariste's local directories."""
     from evariste.services.repo_workspace import _clear_stale_git_locks, _HEADS_CACHE
     _clear_stale_git_locks(path)
     _git_ok(path, ["reset", "--hard", "HEAD"])
@@ -147,9 +130,7 @@ def discard(path: Path) -> None:
 
 
 def _settle(path: Path) -> List[str]:
-    """Make the checkout ready to move and return what still blocks it.
-    A lockfile alone is what the preview's install rewrote, so it goes
-    back to the committed one; the next install writes it again."""
+    """Make the checkout ready to move and return what still blocks it."""
     _ensure_identity(path)
     left = _changes(path)
     if left and all(Path(p).name in _LOCKFILES for p in left):
@@ -167,12 +148,7 @@ def _count(path: Path, spec: str) -> int:
 
 
 def versions(path: Path, name: str, *, refresh: bool = False) -> RepoVersions:
-    """One repo: its branches here and on the remote, newest first, each
-    with its last commits and how far it is from its remote twin.
-
-    The remote is fetched only with ``refresh`` or when it never was;
-    otherwise this reads the refs already on disk. Branch lists are
-    cached until a ref or HEAD moves."""
+    """One repo: its branches here and on the remote, newest first, each with its last commits and how far it is from its."""
     if refresh or fetched_at(path) is None:
         fetch(path)
     cur = _current_branch(path)
@@ -220,8 +196,7 @@ def _read_versions(path: Path, name: str) -> RepoVersions:
 
 
 def pull(path: Path) -> Tuple[bool, str]:
-    """Bring the checked-out branch to the remote's latest, fast-forward
-    only: local commits are never dropped or rewritten."""
+    """Bring the checked-out branch to the remote's latest, fast-forward only: local commits are never dropped or rewritten."""
     branch = _current_branch(path)
     if not branch:
         return False, "detached head; pick a branch first"
@@ -251,9 +226,7 @@ def pull(path: Path) -> Tuple[bool, str]:
 
 
 def switch(path: Path, branch: str, *, create: bool = False) -> Tuple[bool, str]:
-    """Check out ``branch`` here, from the remote when only it has it, then
-    bring it to the remote's latest. ``create`` makes a new branch from
-    the default one when no side has it."""
+    """Check out ``branch`` here, from the remote when only it has it, then bring it to the remote's latest."""
     branch = branch.strip()
     if not branch or branch.startswith("-") or ".." in branch or " " in branch:
         return False, f"invalid branch name {branch!r}"
@@ -275,9 +248,7 @@ def switch(path: Path, branch: str, *, create: bool = False) -> Tuple[bool, str]
 # ─── Which version the graph was built from ──────────────────────────────
 def record_sources(parent: Path, version: Optional[str], repos: List[Tuple[str, Path]],
                    *, labels: Optional[Dict[str, str]] = None) -> None:
-    """Write which branch and commit of each repo the snapshot ``version``
-    was scanned from, next to the checkout. ``labels`` names the branch of
-    a detached worktree."""
+    """Write which branch and commit of each repo the snapshot ``version`` was scanned from, next to the checkout."""
     if not version:
         return
     data = {"version": version, "at": int(time.time()), "repos": {
@@ -291,8 +262,7 @@ def record_sources(parent: Path, version: Optional[str], repos: List[Tuple[str, 
 
 
 def graph_sources(parent: Path, version: Optional[str]) -> Dict[str, Dict[str, Any]]:
-    """Per repo, the branch and commit the current graph came from, when
-    the checkout built it. Empty for a graph from the first import."""
+    """Per repo, the branch and commit the current graph came from, when the checkout built it."""
     try:
         data = json.loads((parent / SOURCES_FILE).read_text(encoding="utf-8"))
     except (OSError, ValueError):
@@ -304,8 +274,7 @@ def graph_sources(parent: Path, version: Optional[str]) -> Dict[str, Dict[str, A
 
 # ─── Évariste's check after a move ───────────────────────────────────────
 def validate(before: Any, after: Any) -> Dict[str, Any]:
-    """What the move changed in the graph, and whether every frontend call
-    still reaches a route. ``before`` and ``after`` are graphs."""
+    """What the move changed in the graph, and whether every frontend call still reaches a route."""
     from evariste.analysis.mesh import _dangling_http_calls
 
     def size(g: Any) -> Dict[str, int]:

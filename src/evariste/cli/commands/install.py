@@ -111,9 +111,9 @@ def cmd_up(args: argparse.Namespace) -> int:
     import time
     import webbrowser
 
-    from evariste.auth.tenancy import _discover_local_repos, ensure_local_identity
     from evariste.cli.commands.server import server_main
     from evariste.repositories import Store
+    from evariste.services.local_workspace import discover_local_repos, ensure_local_project
     from evariste.services.scanning import rescan_project
 
     repo = Path(args.repo).expanduser().resolve()
@@ -135,25 +135,22 @@ def cmd_up(args: argparse.Namespace) -> int:
 
     db_dir = Path.home() / ".evariste" / "local"
     db_dir.mkdir(parents=True, exist_ok=True)
-    db_path = str(args.db or (db_dir / "tenants.db"))
+    db_path = str(args.db or (db_dir / "workspace.db"))
 
-    os.environ["EVARISTE_LOCAL_MODE"] = "1"
     os.environ["EVARISTE_PROJECT_NAME"] = project_name
     os.environ["EVARISTE_LOCAL_REPO_PATH"] = str(repo)
-    os.environ.setdefault("EVARISTE_TENANTS_DB", db_path)
+    os.environ.setdefault("EVARISTE_DB_PATH", db_path)
     os.environ.setdefault("EVARISTE_PUBLIC_URL", f"http://localhost:{port}")
 
     # Pre-scan local repositories on boot so the UI opens with the full graph ready.
-    discovered = _discover_local_repos(repo) if repo.is_dir() else []
+    discovered = discover_local_repos(repo) if repo.is_dir() else []
     nodes_count = 0
     edges_count = 0
     try:
         store = Store(db_path)
-        tenant, _ = ensure_local_identity(store)
-        projects = store.projects.list(tenant.id)
-        if projects:
-            pid = str(projects[0]["id"])
-            scan_res = rescan_project(tenant_id=tenant.id, project_id=pid, store=store)
+        pid = ensure_local_project(store)
+        if pid:
+            scan_res = rescan_project(project_id=pid, store=store)
             nodes_count = scan_res.nodes
             edges_count = scan_res.edges
 
@@ -168,7 +165,7 @@ def cmd_up(args: argparse.Namespace) -> int:
                         if cur > last_mtime:
                             last_mtime = cur
                             try:
-                                rescan_project(tenant_id=tenant.id, project_id=pid, store=store)
+                                rescan_project(project_id=pid, store=store)
                             except Exception:
                                 pass
 
@@ -190,17 +187,11 @@ def cmd_up(args: argparse.Namespace) -> int:
     if not args.no_open:
         threading.Timer(1.2, lambda: webbrowser.open(url)).start()
 
-    return server_main(["--host", host, "--port", str(port), "--tenants-db", db_path])
+    return server_main(["--host", host, "--port", str(port), "--db", db_path])
 
 
 def cmd_install(args: argparse.Namespace) -> int:
-    """Symlink ``.venv/bin/evariste-mcp`` into ``--target``.
-
-    This is the only thing standing between today's "paste a path"
-    UX and tomorrow's daemon UX. We do *symlink* (not copy) so a
-    ``pip install --upgrade`` in the source venv is immediately
-    visible system-wide without re-running install.
-    """
+    """Symlink ``.venv/bin/evariste-mcp`` into ``--target``."""
     target_dir = Path(args.target).expanduser()
     src = Path(sys.executable).parent / "evariste-mcp"
     if not src.exists():
@@ -239,9 +230,7 @@ def cmd_install(args: argparse.Namespace) -> int:
     try:
         os.symlink(src, dest)
     except OSError as e:
-        # The classic failure mode: /usr/local/bin requires sudo on
-        # macOS for non-Homebrew users. Tell them exactly what to do
-        # rather than burying the errno.
+        # The classic failure mode: /usr/local/bin requires sudo on macOS for non-Homebrew users.
         print(
             f"evariste install: cannot symlink {src} → {dest}: {e}\n"
             f"  hint: try `sudo evariste install` or "
@@ -273,16 +262,7 @@ def cmd_uninstall(args: argparse.Namespace) -> int:
 
 
 def cmd_add_to_workspace(args: argparse.Namespace) -> int:
-    """Wire a repo up to evariste by writing ``<repo>/.cursor/mcp.json``.
-
-    Why per-workspace and not the global ``~/.cursor/mcp.json``:
-    Cursor spawns each MCP server's process with ``cwd`` equal to
-    where the config file sits. A *global* mcp.json therefore lands
-    ``cwd = $HOME``, and the shim tries to scan the user's entire
-    home directory — Cursor's MCP boot timeout fires long before
-    that finishes. A per-repo file gives ``cwd = <repo>``, which is
-    exactly the unit of work the graph caches per-tenant.
-    """
+    """Wire a repo up to evariste by writing ``<repo>/.cursor/mcp.json``."""
     repo = Path(args.path).expanduser().resolve()
     if not repo.is_dir():
         print(
@@ -464,12 +444,7 @@ def register(sub: argparse._SubParsersAction) -> None:
     p_un.add_argument("--target", default="/usr/local/bin")
     p_un.set_defaults(func=cmd_uninstall)
 
-    # ----- add-to-workspace -----
-    # The "right" install model for Cursor is per-workspace: a global
-    # ~/.cursor/mcp.json gets spawned with cwd=~ which makes the shim
-    # try to scan the user's entire home directory. Per-workspace
-    # mcp.json's land cwd=workspace-root, which is exactly what
-    # evariste-mcp needs. This subcommand drops that file in for you.
+    # add-to-workspace The "right" install model for Cursor is per-workspace: a global ~/.cursor/mcp.json gets.
     p_add = sub.add_parser(
         "add-to-workspace",
         help="Drop .cursor/mcp.json into a repo so Cursor wires evariste up there.",
@@ -584,7 +559,7 @@ def register(sub: argparse._SubParsersAction) -> None:
     p_up.add_argument("--port", type=int, default=8080, help="Port to serve on (default: 8080)")
     p_up.add_argument("--host", default="127.0.0.1", help="Bind host (default: 127.0.0.1)")
     p_up.add_argument("--name", default=None, help="Override workspace project name")
-    p_up.add_argument("--db", default=None, help="Override SQLite DB path (default: ~/.evariste/local/tenants.db)")
+    p_up.add_argument("--db", default=None, help="Override SQLite DB path (default: ~/.evariste/local/workspace.db)")
     p_up.add_argument("--no-open", action="store_true", help="Do not auto-open the browser")
     p_up.add_argument("--no-wire", action="store_true", help="Skip writing .cursor / CLAUDE.md files")
     p_up.add_argument("--no-watch", action="store_true", help="Disable background file-change auto-rescan")

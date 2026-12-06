@@ -1,11 +1,4 @@
-"""Encrypt small secrets (test database credentials) at rest.
-
-The key is ``EVARISTE_SECRET_KEY`` when set. Without it, a key file is
-created once next to the tenants database (``~/.evariste/server`` by
-default, mode 0600) so sealed values survive restarts on a laptop or a
-Fly volume. Losing the key only loses the sealed values: the user
-types them again.
-"""
+"""Encrypt small secrets (test database credentials) at rest."""
 from __future__ import annotations
 
 import base64
@@ -22,9 +15,9 @@ def _key_file() -> Path:
     raw = os.getenv("EVARISTE_SECRET_KEY_FILE")
     if raw:
         return Path(raw)
-    tenants_db = os.getenv("EVARISTE_TENANTS_DB")
-    if tenants_db:
-        vol_key = Path(tenants_db).resolve().parent / "secret.key"
+    db_path = os.getenv("EVARISTE_DB_PATH") or os.getenv("EVARISTE_TENANTS_DB")
+    if db_path:
+        vol_key = Path(db_path).resolve().parent / "secret.key"
         legacy = Path.home() / ".evariste" / "server" / "secret.key"
         if not vol_key.is_file() and legacy.is_file():
             try:

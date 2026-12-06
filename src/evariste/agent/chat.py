@@ -1,51 +1,4 @@
-"""Natural-language front door to Évariste's tool surface.
-
-Lets a developer stand in a repo and ask free-form questions about it::
-
-    $ evariste ask "which endpoints log nothing on failure?"
-    $ evariste ask --repos web:./web api:./api "what does web import from api?"
-
-What this module is / isn't
----------------------------
-
-**Is.** A thin agent loop that:
-
-1. Resolves a user's own Anthropic API key (BYOK — we never ship one).
-2. Scans the requested repo(s) into an in-memory :class:`~evariste.graph.model.Graph`.
-3. Installs that graph in the active contextvar so the MCP tool handlers
-   in :mod:`evariste.mcp` see it exactly the way they do for the hosted
-   gateway's WebSocket sessions.
-4. Walks the Claude ↔ tool_use / tool_result loop in-process. Every tool
-   call goes through :func:`evariste.mcp.dispatch.dispatch` with a real JSON-RPC
-   envelope, so the code path is bit-for-bit the same one the hosted
-   MCP serves — the LLM sees exactly what Cursor sees.
-
-**Isn't.** A new transport, a new tool protocol, or a hosted-LLM gateway.
-Managed-tier (Évariste provides the LLM) is a future addition: today the
-user brings their own key. The business reason is simple — reselling
-tokens has thin margins; the sticky value is the graph, not the LLM.
-
-Why Anthropic-only in v1
-------------------------
-
-The agent loop below depends on Anthropic's SDK content-block shape
-(``tool_use`` / ``tool_result`` on a ``messages.create`` reply). OpenAI
-and Gemini both support tool calling but their shapes differ enough that
-a clean abstraction is a day of work, not an hour. We ship the common
-case first (Anthropic ships the strongest tool-use model today) and
-widen later. If ``OPENAI_API_KEY`` is set but ``ANTHROPIC_API_KEY``
-isn't, we emit a specific error pointing at the missing provider —
-cleaner than a confusing SDK error three steps in.
-
-Multi-repo scan
----------------
-
-``repos`` is a list of ``(name, path)`` tuples. We call
-:func:`evariste.scanner.engine.scan` once per path with ``repo=name``; node ids
-get the ``{name}::`` prefix so two trees that both contain ``utils.helper``
-don't collide. One repo? Pass ``[(None, path)]`` and nothing is prefixed
-— identical bit-for-bit to the single-repo path everybody else uses.
-"""
+"""Natural-language front door to Évariste's tool surface."""
 
 from __future__ import annotations
 
@@ -57,35 +10,23 @@ from dataclasses import dataclass, field, replace
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple  # noqa: F401 — Sequence used by helper signatures
 
 
-# --------------------------------------------------------------------------- #
-# Configuration                                                               #
-# --------------------------------------------------------------------------- #
+# Configuration
 
 # Hard cap on agent steps. A rogue loop can't burn unbounded dollars.
 # ``evariste ask`` tasks are typically answered in 2–5 steps; 15 is slack.
 DEFAULT_MAX_STEPS = 15
 
-# Per-tool-reply cap. Keeps a chatty tool (e.g. a 20k-node ``survey``) from
-# blowing the LLM's context window on a single call. The sentinel at the
-# end teaches the model to narrow the query rather than confidently
-# summarise a partial view.
+# Per-tool-reply cap.
 DEFAULT_MAX_TOOL_BYTES = 2_000
 
-# Default model. ``claude-sonnet-4-5`` is the sweet spot for Évariste tool
-# use (cheap enough for a $0.01 question, smart enough to chain seek →
-# inspect → links without hand-holding). Users can override with
-# ``EV_CHAT_MODEL`` or ``--model`` on the CLI.
+# Default model.
 DEFAULT_MODEL = os.environ.get("EV_CHAT_MODEL", "claude-sonnet-4-5")
 
-# Per-turn max_tokens on the Anthropic ``messages.create`` call. 4k is
-# generous for a chat answer; the loop iterates so the LLM can split a
-# long synthesis across turns if it really needs to.
+# Per-turn max_tokens on the Anthropic ``messages.create`` call. 4k is generous for a chat answer; the loop.
 DEFAULT_MAX_TOKENS_PER_TURN = 4_000
 
 
-# --------------------------------------------------------------------------- #
-# BYOK — key resolution                                                       #
-# --------------------------------------------------------------------------- #
+# BYOK — key resolution
 
 _BYOK_HELP = """\
 Évariste doesn't ship an LLM key. Bring your own Anthropic key:
@@ -102,37 +43,16 @@ BYOK ships first because it's zero marginal cost for everyone.
 
 
 class ChatConfigError(RuntimeError):
-    """Raised when the chat module can't start — missing key, bad repo path.
-
-    Separate from any Anthropic / HTTP exception so the CLI can print a
-    friendly, actionable message without a stack trace.
-    """
+    """Raised when the chat module can't start — missing key, bad repo path."""
 
 
 def resolve_anthropic_key() -> str:
-    """Return the user's Anthropic API key or raise :class:`ChatConfigError`.
-
-    Lookup order:
-
-    1. ``ANTHROPIC_API_KEY`` environment variable (primary BYOK path —
-       what every Anthropic SDK example tells users to set).
-    2. Fallback: :func:`evariste.agent.product_manager.llm_key_from_env` in case
-       the user installed via ``evariste bootstrap`` which may have
-       stashed a key under a different name.
-
-    If both miss, we raise with the full ``_BYOK_HELP`` text so the CLI
-    can print it verbatim. We intentionally do NOT prompt interactively
-    here — ``evariste ask "..."`` is a one-shot command and should
-    either work or fail fast, no hidden I/O.
-    """
+    """Return the user's Anthropic API key or raise :class:`ChatConfigError`."""
     key = (os.environ.get("ANTHROPIC_API_KEY") or "").strip()
     if key:
         return key
 
-    # Secondary path: the productmanager flow saves keys under a
-    # couple of names depending on provider. We only accept Anthropic
-    # here (the loop below is Anthropic-shaped) but surface a better
-    # error if an OpenAI/Gemini key is sitting there alone.
+    # Secondary path: the productmanager flow saves keys under a couple of names depending on provider.
     try:
         from evariste.agent.product_manager import llm_key_from_env
     except Exception:   # pragma: no cover — productmanager is in-tree
@@ -155,14 +75,10 @@ def resolve_anthropic_key() -> str:
     raise ChatConfigError(_BYOK_HELP)
 
 
-# --------------------------------------------------------------------------- #
-# Tool catalog + dispatcher                                                   #
-# --------------------------------------------------------------------------- #
+# Tool catalog + dispatcher
 
 
-# Runtime/streaming tools require a live process attached — in a one-shot
-# ``evariste ask`` there's no such process, so they'd 500 every time.
-# Pre-filter so the LLM doesn't waste a turn calling them.
+# Runtime/streaming tools require a live process attached — in a one-shot ``evariste ask`` there's no such.
 _RUNTIME_ONLY_TOOLS = frozenset({
     "timeline", "playback", "pulse", "currents",
     "list_runs", "get_run", "recent_events", "hot_paths",
@@ -170,21 +86,7 @@ _RUNTIME_ONLY_TOOLS = frozenset({
 
 
 def build_tool_catalog(*, include_runtime: bool = False) -> List[Dict[str, Any]]:
-    """Convert ``evariste.mcp.registry.TOOLS`` to the Anthropic ``tools=`` schema.
-
-    MCP and Anthropic both describe tool inputs with JSON Schema, so the
-    conversion is almost a rename. We only touch two fields:
-
-    * ``description`` is capped at 1000 chars (Anthropic caps at 1024;
-      the first ~600 chars always carry the punchline, our descriptions
-      run long because they double as developer docs).
-    * ``input_schema`` passes through verbatim.
-
-    ``include_runtime=False`` strips the runtime tools listed in
-    :data:`_RUNTIME_ONLY_TOOLS` — a chat without an attached process
-    can't answer timeline questions, so hiding the tools is strictly
-    better than letting the LLM try and fail.
-    """
+    """Convert ``evariste.mcp.registry.TOOLS`` to the Anthropic ``tools=`` schema."""
     from evariste.mcp.registry import LLM_DESC_CAP, LLM_TOOL_NAMES, TOOLS
 
     out: List[Dict[str, Any]] = []
@@ -202,13 +104,7 @@ def build_tool_catalog(*, include_runtime: bool = False) -> List[Dict[str, Any]]
 
 
 def _truncate(text: str, limit: int) -> str:
-    """Cap a tool reply to ``limit`` bytes with a sentinel.
-
-    Byte-counted (``.encode``) rather than char-counted because the LLM
-    tokenizer bills bytes-ish; char counting would over-trim on ASCII
-    and under-trim on CJK. The sentinel is important: without it the
-    model summarises a partial view confidently. With it, it narrows.
-    """
+    """Cap a tool reply to ``limit`` bytes with a sentinel."""
     if text is None:
         return ""
     encoded = text.encode("utf-8")
@@ -223,18 +119,7 @@ def build_dispatcher(
     *,
     max_tool_bytes: int = DEFAULT_MAX_TOOL_BYTES,
 ) -> Callable[[str, Dict[str, Any]], str]:
-    """Return a function that routes an Anthropic ``tool_use`` to Évariste.
-
-    The returned callable has signature ``(tool_name, args_dict) -> str``.
-    It runs through :func:`evariste.mcp.dispatch.call_tool`, the same
-    dispatcher the WebSocket gateway uses, so a bug reproduced in
-    ``evariste ask`` reproduces in the hosted MCP and vice versa.
-
-    The returned string is JSON-encoded ``structuredContent`` (the
-    canonical MCP tool-result payload). On error we return a JSON
-    object with an ``isError`` flag — the LLM reads JSON reliably,
-    bare prose errors ("tool failed") would confuse the next turn.
-    """
+    """Return a function that routes an Anthropic ``tool_use`` to Évariste."""
     from evariste.mcp.dispatch import call_tool
 
     def _dispatch(name: str, args: Dict[str, Any]) -> str:
@@ -254,44 +139,27 @@ def build_dispatcher(
     return _dispatch
 
 
-# --------------------------------------------------------------------------- #
-# Agent loop                                                                  #
-# --------------------------------------------------------------------------- #
+# Agent loop
 
 
 @dataclass
 class ChatConfig:
-    """Knobs for one agent loop invocation.
-
-    Keeping these on a dataclass (not scattered module globals) means a
-    test can pass a 1-step cap and verify the "no answer, max_steps_exceeded"
-    branch without monkeypatching module state.
-    """
+    """Knobs for one agent loop invocation."""
 
     model: str = DEFAULT_MODEL
     max_steps: int = DEFAULT_MAX_STEPS
     max_tokens_per_turn: int = DEFAULT_MAX_TOKENS_PER_TURN
     max_tool_bytes: int = DEFAULT_MAX_TOOL_BYTES
     include_runtime: bool = False
-    # If True, print each tool_use as ``[seek "foo"] → 8 results`` to
-    # stderr so the user can watch what the agent is doing. Off by
-    # default to keep ``evariste ask`` scriptable (clean stdout).
+    # If True, print each tool_use as ``[seek "foo"] → 8 results`` to stderr so the user can watch what the.
     verbose: bool = False
-    # System prompt override. ``None`` → use the built-in Évariste
-    # prompt below. Pass a string to replace it entirely (for testing
-    # or specialized agents built on top of this module).
+    # System prompt override.
     system_prompt: Optional[str] = None
 
 
 @dataclass
 class ChatResult:
-    """Everything the CLI prints after one ``ask``.
-
-    ``answer`` is the final free-form text; ``steps`` / ``tool_calls`` /
-    ``tokens`` are for diagnostics (and future billing when we add
-    managed mode). ``error`` is set when the loop ended before the LLM
-    produced an answer — either ``max_steps_exceeded`` or an API error.
-    """
+    """Everything the CLI prints after one ``ask``."""
 
     answer: str = ""
     steps: int = 0
@@ -337,14 +205,7 @@ final turn's text message IS the answer the dev will read."""
 
 
 def _accumulate_usage(res: "ChatResult", reply: Any) -> None:
-    """Pull per-turn token counts off an Anthropic ``messages.create`` reply.
-
-    The SDK returns a ``.usage`` object with ``.input_tokens`` etc. as
-    ints. Cache stats are missing on older model revs so we default to
-    0 rather than erroring. Mutates ``res`` in place — the loop keeps
-    one :class:`ChatResult` across every turn so a late failure still
-    carries partial accounting into the final error message.
-    """
+    """Pull per-turn token counts off an Anthropic ``messages.create`` reply."""
     u = getattr(reply, "usage", None)
     if u is None:
         return
@@ -360,16 +221,7 @@ def _execute_tool_uses(
     res: "ChatResult",
     verbose_sink: Optional[Any],
 ) -> List[Dict[str, Any]]:
-    """Run every ``tool_use`` block the LLM produced in one turn.
-
-    Returns a list of ``tool_result`` dicts ready to be wrapped in the
-    next user-role turn. The loop sends those back verbatim.
-
-    Error handling: a dispatcher raise is caught, repackaged into an
-    ``isError`` JSON body, and sent as the tool_result's content — the
-    LLM reads JSON errors reliably and often recovers; a stack trace
-    would just confuse the next turn.
-    """
+    """Run every ``tool_use`` block the LLM produced in one turn."""
     tool_results: List[Dict[str, Any]] = []
     for tu in tool_uses:
         res.tool_calls += 1
@@ -406,17 +258,7 @@ def _one_llm_turn(
     msgs: List[Dict[str, Any]],
     res: "ChatResult",
 ) -> Tuple[Optional[Any], Optional[str]]:
-    """Issue one ``messages.create`` call; return ``(reply, error_or_None)``.
-
-    Pulled out of :func:`_run_agent_loop` so that the loop body stays
-    focused on control flow. Error branch is the common "SDK raise"
-    path: rate limit, auth, server. We stringify the exception type +
-    message so the CLI shows "api_error: RateLimitError: ..." without
-    a traceback.
-
-    Also runs usage accounting on success — one atomic call per turn
-    keeps the token totals coherent even if the LLM mid-turn times out.
-    """
+    """Issue one ``messages.create`` call; return ``(reply, error_or_None)``."""
     try:
         reply = client.messages.create(
             model=config.model,
@@ -432,14 +274,7 @@ def _one_llm_turn(
 
 
 def _assemble_final_answer(final_text: List[Any], transcript: List[str]) -> str:
-    """Pick the answer we actually show the user.
-
-    Priority: non-empty text blocks from the LLM's last turn → joined
-    with blank lines. Fallback: last transcript entry (so the user isn't
-    staring at an empty answer when the model errored out mid-synthesis).
-    Returns ``""`` only when the LLM produced nothing at all — the
-    caller surfaces that via ``res.error``.
-    """
+    """Pick the answer we actually show the user."""
     if final_text:
         joined = "\n\n".join(
             t.strip() for t in final_text if t and t.strip()
@@ -460,23 +295,7 @@ def _run_agent_loop(
     config: ChatConfig,
     verbose_sink: Optional[Any] = None,
 ) -> ChatResult:
-    """Drive Claude through tool_use ↔ tool_result until it stops calling tools.
-
-    Lifted-and-adapted from :func:`scripts.bench.llm_run._run_agent_loop`.
-    Key differences from the bench version:
-
-    * No ``submit_answer`` sentinel. The chat ends when the LLM returns
-      a turn with zero ``tool_use`` blocks — its final text IS the answer.
-    * Full per-step transcript on the result (bench kept last 12 only).
-    * ``args`` arrives as a plain dict so tests can skip importing anthropic.
-    * Three helpers absorb the per-turn boilerplate (``_one_llm_turn``,
-      ``_execute_tool_uses``, ``_assemble_final_answer``) so this
-      function stays focused on control flow: step budget, break
-      conditions, final-answer assembly.
-
-    Pure w.r.t. module state: no globals, no files, no network outside
-    the Anthropic SDK call.
-    """
+    """Drive Claude through tool_use ↔ tool_result until it stops calling tools."""
     system = config.system_prompt or _DEFAULT_SYSTEM_PROMPT
     res = ChatResult(model=config.model)
     msgs: List[Dict[str, Any]] = [{"role": "user", "content": user_prompt}]
@@ -521,29 +340,14 @@ def _run_agent_loop(
     return res
 
 
-# --------------------------------------------------------------------------- #
-# Top-level ``ask``                                                           #
-# --------------------------------------------------------------------------- #
+# Top-level ``ask``
 
 
 RepoSpec = Tuple[Optional[str], str]  # (name_or_None, absolute_path)
 
 
 def _scan_repos_into_active_graph(repos: Sequence[RepoSpec]) -> Tuple[Any, Any]:
-    """Scan every repo into a fresh graph, bind it to the active contextvar.
-
-    Returns ``(graph, token)``; the caller MUST pass ``token`` back to
-    :func:`evariste.graph.model.reset_active_graph` in a ``finally`` so the
-    binding doesn't leak into a subsequent request / test. We mirror
-    the gateway's pattern exactly — a bug in binding here would be a
-    bug there too, and the symmetry makes it easier to spot.
-
-    Single-repo special case: when ``repos == [(None, path)]`` we scan
-    without a ``repo=`` prefix, so node ids are identical to what a
-    plain ``evariste audit`` or ``evariste view`` would produce. Multi-
-    repo requires every entry to carry a name — otherwise two trees
-    could collide on the same ``utils.helper`` id.
-    """
+    """Scan every repo into a fresh graph, bind it to the active contextvar."""
     from evariste.graph.model import Graph, set_active_graph
     from evariste.scanner.engine import scan as _scan
 
@@ -561,14 +365,7 @@ def _scan_repos_into_active_graph(repos: Sequence[RepoSpec]) -> Tuple[Any, Any]:
 
 
 def _build_context(primary_path: Optional[str]) -> Any:
-    """Make an :class:`evariste.mcp.context.Context` for in-process tool handlers.
-
-    We populate ``source_path`` with the primary (first) repo path so
-    tools that resolve relative file references (``audit``, ``excerpt``)
-    have a sane root. Runtime fields stay ``None`` — this is a one-shot
-    static-only chat; a user wanting runtime data runs ``evariste mcp
-    --server ...`` under a hosted-with-events gateway.
-    """
+    """Make an :class:`evariste.mcp.context.Context` for in-process tool handlers."""
     from evariste.mcp.context import Context
 
     return Context(
@@ -579,29 +376,11 @@ def _build_context(primary_path: Optional[str]) -> Any:
 
 
 def parse_repo_spec(raw: str) -> RepoSpec:
-    """Parse ``name:path`` or ``path`` into a :data:`RepoSpec` tuple.
-
-    Rules:
-
-    * ``foo:/abs/path`` → ``("foo", "/abs/path")`` (multi-repo mode).
-    * ``./relative`` (no colon) → ``(None, "./relative")`` (single-repo).
-    * ``foo:`` (empty path) → :class:`ChatConfigError`.
-    * ``:bar`` (empty name) → treated as single-repo with path ``":bar"``,
-      which almost certainly doesn't exist and will fail at scan time
-      with a clear message. We don't try to be clever here.
-
-    The ``name`` becomes the node-id prefix (``foo::module.func``) via
-    :func:`evariste.scanner.engine._apply_repo_namespace`, so pick something
-    short and filesystem-safe.
-    """
+    """Parse ``name:path`` or ``path`` into a :data:`RepoSpec` tuple."""
     raw = raw.strip()
     if not raw:
         raise ChatConfigError("empty --repos entry")
-    # Windows absolute paths (``C:\foo``) use a colon too; disambiguate by
-    # requiring the name to be 2–32 chars with no slashes. A single char
-    # like ``C`` is almost certainly a drive letter, not a repo name, so
-    # we fall through to the single-repo path in that case. Repo names of
-    # length 2+ (``api``, ``web``, ``db``, …) are the common case.
+    # Windows absolute paths (``C:\foo``) use a colon too; disambiguate by requiring the name to be 2–32 chars.
     if ":" in raw:
         name, _, path = raw.partition(":")
         if (
@@ -621,19 +400,7 @@ def ask(
     config: Optional[ChatConfig] = None,
     client: Any = None,
 ) -> ChatResult:
-    """Scan ``repos``, drive one agent turn, return the answer.
-
-    ``client`` is an optional pre-built Anthropic client — tests pass a
-    stub to drive the loop without hitting the network. Production
-    callers (the CLI) leave it ``None`` and we construct a real one
-    from the BYOK key.
-
-    This function owns the active-graph lifecycle: it binds the scanned
-    graph into the contextvar, runs the loop, and unbinds in a
-    ``finally``. If anything downstream touches ``current_graph()`` after
-    this returns, it sees the module-level singleton again — the
-    binding does not leak across calls.
-    """
+    """Scan ``repos``, drive one agent turn, return the answer."""
     cfg = config or ChatConfig()
 
     if client is None:

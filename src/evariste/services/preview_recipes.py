@@ -1,10 +1,4 @@
-"""Per-repo Live launch recipes: docs → one LLM ask → URL-test → hardcode.
-
-We read package.json / README / Procfile / etc., ask a hosted LLM once
-for the launch JSON, start the process, probe health, then save the
-recipe. ``preview.detect`` is only the fallback when no LLM key answers.
-Re-infer when a service is new, health fails, or chat says fix preview.
-"""
+"""Per-repo Live launch recipes: docs → one LLM ask → URL-test → hardcode."""
 from __future__ import annotations
 
 import asyncio
@@ -98,8 +92,8 @@ def fixed_port_for(project_id: str, repo: str, used: Optional[set[int]] = None) 
     return 19000 + base_offset
 
 
-def load_all(store: Any, tenant_id: str, project_id: str) -> Dict[str, Recipe]:
-    raw = store.preview_recipes.get(tenant_id, project_id)
+def load_all(store: Any, project_id: str) -> Dict[str, Recipe]:
+    raw = store.preview_recipes.get(project_id)
     out: Dict[str, Recipe] = {}
     for name, body in (raw or {}).items():
         recipe = Recipe.from_dict(body)
@@ -108,8 +102,8 @@ def load_all(store: Any, tenant_id: str, project_id: str) -> Dict[str, Recipe]:
     return out
 
 
-def save_one(store: Any, tenant_id: str, project_id: str, repo: str, recipe: Recipe) -> None:
-    store.preview_recipes.put_one(tenant_id, project_id, repo, recipe.to_dict())
+def save_one(store: Any, project_id: str, repo: str, recipe: Recipe) -> None:
+    store.preview_recipes.put_one(project_id, repo, recipe.to_dict())
 
 
 _BASE_LIT = re.compile(
@@ -459,7 +453,6 @@ def mark_failed(recipe: Recipe, error: str) -> Recipe:
 
 def ensure_for_repos(
     store: Any,
-    tenant_id: str,
     project_id: str,
     repos: Sequence[Tuple[str, Path]],
     public_base: str,
@@ -469,21 +462,19 @@ def ensure_for_repos(
     prefer_llm: bool = True,
 ) -> Dict[str, Recipe]:
     """Infer recipes for repos that lack a verified one (or all if ``force``)."""
-    have = load_all(store, tenant_id, project_id)
+    have = load_all(store, project_id)
     used_ports: set[int] = {r.port for r in have.values() if r.port > 0}
     want = set(only) if only else None
     for name, path in repos:
         if want is not None and name not in want:
             continue
         existing = have.get(name)
-        # Keep a stored recipe unless chat forced a re-infer or the last URL check failed.
         if not force and existing is not None and not existing.last_error:
             if not existing.port:
                 existing.port = fixed_port_for(project_id, name, used_ports)
-                save_one(store, tenant_id, project_id, name, existing)
+                save_one(store, project_id, name, existing)
             continue
         err = (existing.last_error if existing else "") or ""
-        # Use LLM only when forced (chat `fix preview`) or when a previous seed failed.
         use_llm = prefer_llm and (force or bool(err))
         recipe = infer(
             path, name, public_base,
@@ -497,16 +488,14 @@ def ensure_for_repos(
             if existing and existing.port > 0
             else fixed_port_for(project_id, name, used_ports)
         )
-        # Not verified until URL check after launch.
         recipe.verified_at = 0
-        save_one(store, tenant_id, project_id, name, recipe)
+        save_one(store, project_id, name, recipe)
         have[name] = recipe
     return have
 
 
 def verify_and_persist(
     store: Any,
-    tenant_id: str,
     project_id: str,
     repo: str,
     recipe: Recipe,
@@ -518,19 +507,16 @@ def verify_and_persist(
 ) -> Recipe:
     """URL-test a running service; hardcode cmd, port, and the health path that answered."""
     recipe.cmd = portable_cmd(recipe.cmd)
-    # Keep the deterministic port already pinned to this repo; only adopt
-    # ``port`` when the recipe had none yet so one transient port collision
-    # never drifts future runs away from the planned port.
     if not recipe.port:
         recipe.port = port
     won = probe_health(port, health_candidates(recipe, checkout), timeout=timeout)
     if won is not None:
         recipe.health_path = won
         recipe = mark_verified(recipe)
-        save_one(store, tenant_id, project_id, repo, recipe)
+        save_one(store, project_id, repo, recipe)
         return recipe
     tried = ", ".join(health_candidates(recipe, checkout))
     err = log_line or f"no health URL answered on :{port} (tried {tried})"
     recipe = mark_failed(recipe, err)
-    save_one(store, tenant_id, project_id, repo, recipe)
+    save_one(store, project_id, repo, recipe)
     return recipe

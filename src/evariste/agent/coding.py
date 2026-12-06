@@ -1,23 +1,4 @@
-"""Évariste **Chat** — Claude-style CLI with **local** LLM + BYOK.
-
-* The **model** runs on your laptop talking to OpenAI / Anthropic /
-  Google with **your** API key (env or flags).  Évariste never persists it.
-* **Structural** modes (compass, lens, …) execute on the **gateway** via
-  ``POST /v1/agent/invoke-tool`` using **your** Évariste ``sk_live_…``.
-* **Filesystem** tools (``read_file``, ``write_file``, ``run_shell``)
-  execute **only** on the client — the server never sees file paths or
-  shell commands.
-
-This path is intentionally **disjoint** from the MCP path:
-
-* **MCP** — editor-hosted agent (e.g. Claude in Cursor); the editor owns
-  edits; Évariste supplies hosted modes over MCP only.
-* **Chat** — this CLI owns edits + shell locally; Évariste supplies the
-  same hosted modes over HTTP.
-
-Before the first reply we :func:`~evariste.agent.local.scan_and_upload`
-the workspace so the gateway graph matches local files (same as ``evariste-mcp``).
-"""
+"""Évariste **Chat** — Claude-style CLI with **local** LLM + BYOK."""
 
 from __future__ import annotations
 
@@ -219,11 +200,7 @@ def _local_tool_exec(name: str, arguments: Dict[str, Any], root: Path) -> str:
 
 
 def _pm_tool_exec(name: str, arguments: Dict[str, Any], session) -> str:
-    """Local tools bound to a product-manager sandbox session.
-
-    ``run_shell`` goes through :func:`evariste.agent.product_manager.run_in_repo`
-    so production DSNs are stripped and deploy commands are refused.
-    """
+    """Local tools bound to a product-manager sandbox session."""
     from evariste.agent import product_manager as pm
 
     try:
@@ -311,11 +288,7 @@ Start with hosted **brief** or **survey** mode=overview. Then read/edit locally.
 def chat_main(argv: List[str] | None = None) -> int:
     import argparse
 
-    # Early sub-mode dispatch: ``evariste chat pm <...>`` delegates
-    # the whole tail to the product-manager CLI (sandbox lifecycle:
-    # start / stop / share / status).  Keeps ``productmanager`` a
-    # modular leaf under ``coding_agent`` instead of a parallel
-    # top-level CLI, which is what the Oct 2026 fold called for.
+    # Early sub-mode dispatch: ``evariste chat pm <...>`` delegates the whole tail to the product-manager CLI.
     av = list(argv or [])
     if av and av[0] == "pm":
         from evariste.agent.product_manager import productmanager_main

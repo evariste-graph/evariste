@@ -77,10 +77,7 @@ def cmd_login(args: argparse.Namespace) -> int:
     if args.key:
         cfg.api_key = args.key
     else:
-        # ``getpass`` echoes nothing — appropriate for a long secret
-        # the user is pasting from a dashboard. Falls back to plain
-        # ``input()`` if stdin isn't a tty (e.g. piped-in from a
-        # script, which is a perfectly valid CI use-case).
+        # ``getpass`` echoes nothing — appropriate for a long secret the user is pasting from a dashboard.
         import getpass
         try:
             cfg.api_key = getpass.getpass("API key: ").strip()

@@ -1,13 +1,4 @@
-"""Files from the user's computer, joined to chat turns.
-
-The bytes are kept in ``chat_files``. The type is read from the bytes:
-UTF-8 text is inlined in the prompt, images and PDFs go to the model as
-media. Anything else is refused.
-
-Limits: ``MAX_FILE_BYTES`` per file, ``MAX_TURN_MEDIA_BYTES`` of media
-per turn (Gemini's inline cap), and ``ACCOUNT_QUOTA_BYTES`` per account,
-past which the files used longest ago are deleted.
-"""
+"""Files from the user's computer, joined to chat turns."""
 from __future__ import annotations
 
 import base64
@@ -71,22 +62,22 @@ def _clean_name(name: str) -> str:
     return base[:300] or "file"
 
 
-def store_upload(store: Store, tenant_id: str, project_id: Optional[str], name: str,
+def store_upload(store: Store, project_id: Optional[str], name: str,
                  data: bytes) -> ChatFileRead:
     if not data:
         raise UnsupportedMedia("The file is empty.")
     if len(data) > MAX_FILE_BYTES:
         raise TooLarge(f"Files stop at {MAX_FILE_BYTES // MB} MB.")
     kind, mime = sniff(data)
-    row = store.chat_files.put(tenant_id, project_id=project_id, name=_clean_name(name),
+    row = store.chat_files.put(project_id=project_id, name=_clean_name(name),
                                kind=kind, mime=mime, data=data, quota=ACCOUNT_QUOTA_BYTES)
     return ChatFileRead(id=row.id, name=row.name, kind=row.kind, mime=row.mime, size=row.size)
 
 
-def load_turn_files(store: Store, tenant_id: str,
+def load_turn_files(store: Store,
                     wanted: List[Tuple[str, str]]) -> Tuple[Dict[str, str], List[Media]]:
     """For ``(file_id, name)`` pairs: text files by file id, the rest as media."""
-    rows = store.chat_files.take(tenant_id, [file_id for file_id, _ in wanted])
+    rows = store.chat_files.take([file_id for file_id, _ in wanted])
     texts: Dict[str, str] = {}
     media: List[Media] = []
     total = 0

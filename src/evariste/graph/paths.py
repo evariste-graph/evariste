@@ -1,9 +1,4 @@
-"""Workspace root detection and repo-relative path formatting for a :class:`Graph`.
-
-Lives in :mod:`evariste.graph` (the lowest layer) so ``scanner``, ``mcp``,
-``agent``, and ``services`` can all relativize source paths without upward
-imports.
-"""
+"""Workspace root detection and repo-relative path formatting for a :class:`Graph`."""
 
 from __future__ import annotations
 

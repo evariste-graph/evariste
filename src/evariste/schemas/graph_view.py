@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Dict, List, Optional
+from typing import Any, Dict, List, Optional
 
 from pydantic import BaseModel, Field
 
@@ -78,8 +78,7 @@ class ArchMember(BaseModel):
 
 
 class ArchDatabase(BaseModel):
-    """A database the backend talks to; ``also`` lists engines seen for
-    dev or tests (``SQLite`` next to ``PostgreSQL``)."""
+    """A database the backend talks to; ``also`` lists engines seen for dev or tests (``SQLite`` next to ``PostgreSQL``)."""
 
     id: str
     engine: str
@@ -110,10 +109,7 @@ class ArchEdge(BaseModel):
 
 
 class ArchitectureView(BaseModel):
-    """``GET /projects/{id}/architecture`` — module clusters per layer.
-
-    ``index`` maps every classified symbol id to its cluster, so live
-    activity (which names symbols) can light the right box."""
+    """``GET /projects/{id}/architecture`` — module clusters per layer."""
 
     version: Optional[str] = None
     layers: List[str] = Field(default_factory=list)
@@ -155,8 +151,7 @@ class ContractModel(BaseModel):
 
 
 class NodeContract(BaseModel):
-    """An endpoint's request story: injected dependencies, body and
-    response models, the functions on its database path, audit breaks."""
+    """An endpoint's request story: injected dependencies, body and response models, the functions on its database path."""
 
     injected: List[ContractDep] = Field(default_factory=list)
     body: Optional[ContractModel] = None
@@ -192,12 +187,7 @@ class NodeDetail(BaseModel):
 
 
 class GraphNode(BaseModel):
-    """One node for the react-flow graph viz.
-
-    Trimmed down from :class:`evariste.graph.model.Node` to the fields
-    the frontend actually renders — everything else bloats the
-    wire payload. The ``repo`` tag matters for colour-coding.
-    """
+    """One node for the react-flow graph viz."""
 
     id: str
     label: str
@@ -223,13 +213,7 @@ class GraphEdge(BaseModel):
 
 
 class ProjectGraph(BaseModel):
-    """``GET /projects/{id}/graph`` — the slim graph payload.
-
-    ``version`` is the uploaded snapshot hash; the frontend uses
-    it as a cache key so re-renders on the same snapshot are free.
-    ``repos`` lists every repo tag seen so the frontend can
-    allocate a colour per cluster.
-    """
+    """``GET /projects/{id}/graph`` — the slim graph payload."""
 
     version: Optional[str] = None
     repos: List[str] = Field(default_factory=list)
@@ -239,3 +223,64 @@ class ProjectGraph(BaseModel):
     cross_repo_edge_count: int = 0
     bookmark_counts: Dict[str, int] = Field(default_factory=dict)
     verified_count: int = 0
+
+
+class KnowledgeConcept(BaseModel):
+    """A high-level conceptual node in the Knowledge Graph."""
+
+    id: str
+    name: str
+    kind: str  # "domain" | "feature" | "invariant" | "intent" | "doc"
+    summary: str = ""
+    keywords: List[str] = Field(default_factory=list)
+    source: str = "scan"
+    weight: float = 1.0
+    node_count: int = 0
+    repo: Optional[str] = None
+    metadata: Dict[str, Any] = Field(default_factory=dict)
+
+
+class KnowledgeFactEdge(BaseModel):
+    """A weighted edge from a concept to a code/AST node or another concept."""
+
+    source: str
+    target: str
+    relation: str
+    weight: float = 1.0
+    evidence: str = ""
+
+
+class KnowledgeCodeNode(BaseModel):
+    """A Code Graph symbol linked from a Knowledge Graph concept, with its AST address."""
+
+    id: str
+    label: str
+    kind: str
+    repo: Optional[str] = None
+    route: Optional[str] = None
+    file: Optional[str] = None
+    line: Optional[int] = None
+    end_line: Optional[int] = None
+    signature: Optional[str] = None
+    ast_kind: Optional[str] = None
+    ast_path: Optional[str] = None
+    start_byte: Optional[int] = None
+    end_byte: Optional[int] = None
+
+
+class KnowledgeStats(BaseModel):
+    concept_count: int = 0
+    edge_count: int = 0
+    code_node_count: int = 0
+    ast_addressed_count: int = 0
+    by_kind: Dict[str, int] = Field(default_factory=dict)
+
+
+class KnowledgeGraphView(BaseModel):
+    """``GET /projects/{id}/knowledge`` — conceptual Knowledge Graph → AST-addressed Code Nodes."""
+
+    version: Optional[str] = None
+    concepts: List[KnowledgeConcept] = Field(default_factory=list)
+    edges: List[KnowledgeFactEdge] = Field(default_factory=list)
+    code_nodes: List[KnowledgeCodeNode] = Field(default_factory=list)
+    stats: KnowledgeStats = Field(default_factory=KnowledgeStats)

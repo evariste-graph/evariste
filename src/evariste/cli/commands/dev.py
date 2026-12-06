@@ -11,17 +11,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 
 def add_audit(sp: argparse._SubParsersAction) -> None:
-    """``evariste audit FILE``  — one-shot single-file analyser.
-
-    Output triple: a textual verdict to stdout, a markdown report and
-    a graph SVG/PNG/DOT next to the file (or under ``--out DIR``), and
-    optionally the live dashboard with ``--serve``.
-
-    Designed for the workflow "someone hands you a script, you want
-    a credible review in 30 seconds".  Re-uses
-    :mod:`evariste.analysis.audit` so a future MCP tool / dashboard panel can
-    call the same code path without going through argparse.
-    """
+    """``evariste audit FILE``  — one-shot single-file analyser."""
     p = sp.add_parser(
         "audit",
         help="One-shot analyse + visualise a single source file.",
@@ -54,7 +44,7 @@ def add_view(sp: argparse._SubParsersAction) -> None:
     """Register ``evariste view PATH`` — upload, then open the dashboard."""
     p = sp.add_parser(
         "view",
-        help="Scan a file/dir, upload to your tenant, open the dashboard.",
+        help="Scan a file/dir, upload to the server, open the dashboard.",
         description=(
             "Scan PATH locally, upload the graph to your configured "
             "Évariste gateway using the API key from `evariste login`, "
@@ -74,13 +64,7 @@ def add_view(sp: argparse._SubParsersAction) -> None:
 
 
 def add_openapi(sp: argparse._SubParsersAction) -> None:
-    """Register ``evariste openapi`` — emit the API's own OpenAPI 3.1 spec.
-
-    Thin wrapper over :mod:`evariste.api.openapi_export`. Lets any
-    frontend regenerate its typed client every time the API
-    changes. The default output is pretty-printed JSON suitable for
-    checking into git next to the source of truth.
-    """
+    """Register ``evariste openapi`` — emit the API's own OpenAPI 3.1 spec."""
     p = sp.add_parser(
         "openapi",
         help="Emit Évariste's own OpenAPI 3.1 schema for frontend consumption.",
@@ -121,12 +105,7 @@ def add_openapi(sp: argparse._SubParsersAction) -> None:
 
 
 def add_ask(sp: argparse._SubParsersAction) -> None:
-    """Register ``evariste ask QUESTION`` — the natural-language CLI.
-
-    Thin wrapper over :mod:`evariste.agent.chat`. Lets a developer stand in
-    their repo and ask free-form questions — no Cursor / Claude Desktop
-    required. BYOK: user sets ``ANTHROPIC_API_KEY``; we never ship one.
-    """
+    """Register ``evariste ask QUESTION`` — the natural-language CLI."""
     p = sp.add_parser(
         "ask",
         help="Ask Évariste a free-form question about this repo.",
@@ -144,9 +123,7 @@ def add_ask(sp: argparse._SubParsersAction) -> None:
         ),
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
-    # ``nargs="+"`` so ``evariste ask what are the hubs`` works without
-    # quotes. We ``join(" ")`` back at dispatch time. Users who want to
-    # preserve exact spacing can still quote.
+    # ``nargs="+"`` so ``evariste ask what are the hubs`` works without quotes.
     p.add_argument(
         "question",
         nargs="+",
@@ -230,22 +207,7 @@ def add_mcp(sp: argparse._SubParsersAction) -> None:
 
 
 def _cmd_audit(args: argparse.Namespace) -> int:
-    """Implementation of :command:`evariste audit FILE`.
-
-    Three deliverables, every run:
-
-    1. Console verdict (or JSON payload with ``--json``).
-    2. ``<file>_audit.md`` next to the file (suppressed by
-       ``--no-markdown``).
-    3. ``<file>_graph.{svg,png,dot}`` next to the file (suppressed by
-       ``--no-graph``; degrades to DOT-only when matplotlib /
-       networkx aren't installed).
-
-    With ``--serve`` we also stand up the live dashboard at the same
-    host/port pair the ``view`` command uses, so the user can flip
-    between the static SVG (for the receipt) and the interactive
-    graph (for exploration).
-    """
+    """Implementation of :command:`evariste audit FILE`."""
     from evariste.analysis import audit as _audit
     target = Path(args.file).resolve()
     if not target.exists():
@@ -286,11 +248,7 @@ def _cmd_audit(args: argparse.Namespace) -> int:
 
 
 def _cmd_view(args: argparse.Namespace) -> int:
-    """Upload PATH's graph to the configured gateway, then open ``/app``.
-
-    Uses ``scan_and_upload`` (the MCP shim's upload path). ``--server``
-    overrides the stored gateway URL for a self-hosted gateway.
-    """
+    """Upload PATH's graph to the configured gateway, then open ``/app``."""
     target = Path(args.path).resolve()
     if not target.exists():
         print(f"evariste: no such path: {target}", file=sys.stderr)
@@ -347,21 +305,7 @@ def _cmd_view(args: argparse.Namespace) -> int:
 
 
 def _cmd_openapi(args: argparse.Namespace) -> int:
-    """Implementation of :command:`evariste openapi`.
-
-    Flow:
-    1. Call :func:`evariste.api.openapi_export.emit_openapi_spec` with the
-       chosen scope (default ``frontend``).
-    2. If ``--out`` was given, write the file (pretty by default,
-       compact with ``--compact``). Otherwise print to stdout.
-    3. Return 0 on success, 2 if a module is missing (likely FastAPI
-       extras not installed), 1 for any other failure.
-
-    Keeping the dispatcher a thin wrapper means the whole thing is
-    reusable from tests and from future `evariste openapi` variants
-    (per-scope diff, publish-to-s3, etc.) without duplicating argparse
-    plumbing.
-    """
+    """Implementation of :command:`evariste openapi`."""
     try:
         from evariste.api.openapi_export import emit_openapi_spec, write_openapi_file
     except ImportError as e:
@@ -395,19 +339,7 @@ def _cmd_openapi(args: argparse.Namespace) -> int:
 
 
 def _cmd_ask(args: argparse.Namespace) -> int:
-    """Implementation of :command:`evariste ask QUESTION`.
-
-    Flow:
-
-    1. Validate repo paths (``--repos`` repeated, or ``--path``, or
-       default to CWD). Reject early with a clean message.
-    2. Build a :class:`evariste.agent.chat.ChatConfig` from CLI flags.
-    3. Call :func:`evariste.agent.chat.ask`. BYOK key resolution + Anthropic
-       SDK availability both raise :class:`ChatConfigError` with a
-       helpful message if missing — we catch, print, exit 2.
-    4. Print the answer. ``--json`` emits the full ChatResult dataclass
-       for scripts; default is plain text with a one-line footer.
-    """
+    """Implementation of :command:`evariste ask QUESTION`."""
     from evariste.agent.chat import ChatConfig, ChatConfigError, parse_repo_spec
     from evariste.agent.chat import ask as _chat_ask
 
@@ -416,10 +348,7 @@ def _cmd_ask(args: argparse.Namespace) -> int:
         print("evariste ask: empty question", file=sys.stderr)
         return 2
 
-    # Build the (name, path) list. Resolution rules, in order:
-    #  --repos repeated (multi-repo, each gets a name prefix)
-    #  --path (single-repo, no name)
-    #  default = CWD (single-repo, no name)
+    # Build the (name, path) list.
     repo_specs = []
     if args.repos:
         try:
@@ -432,10 +361,7 @@ def _cmd_ask(args: argparse.Namespace) -> int:
     else:
         repo_specs = [(None, ".")]
 
-    # Resolve to absolute paths so error messages are unambiguous. We
-    # DO NOT ``.resolve(strict=True)`` because that follows symlinks and
-    # some monorepos deliberately use symlinks; existence check is
-    # enough.
+    # Resolve to absolute paths so error messages are unambiguous.
     resolved: List[Tuple[Optional[str], str]] = []
     for name, raw_path in repo_specs:
         p = Path(raw_path).resolve()
@@ -466,9 +392,7 @@ def _cmd_ask(args: argparse.Namespace) -> int:
         return 130
 
     if args.json:
-        # Dump the full result dataclass. ``default=str`` catches any
-        # exotic field types (there shouldn't be any today, but it
-        # future-proofs us).
+        # Dump the full result dataclass.
         from dataclasses import asdict
         print(json.dumps(asdict(result), indent=2, default=str))
         return 0 if result.error is None else 1
@@ -495,19 +419,14 @@ def _cmd_mcp(args: argparse.Namespace) -> int:
     from evariste.mcp.transports.bridge import bridge_stdio_ws
     from evariste.mcp.transports.stdio import serve_stdio
 
-    # --connect short-circuits everything: this process becomes a
-    # stdio↔WebSocket bridge to a remote server, no local scan or
-    # in-process graph involved. We check it first so a misconfigured
-    # --path doesn't reject before the bridge gets a chance to run.
+    # connect short-circuits everything: this process becomes a stdio↔WebSocket bridge to a remote server, no.
     if args.connect:
         try:
             return bridge_stdio_ws(args.connect, auth_token=args.auth_token)
         except KeyboardInterrupt:
             return 0
 
-    # We validate --path here (not inside serve_stdio) so the user gets
-    # a clean error before the stdio loop begins and the client starts
-    # expecting JSON-RPC frames.
+    # We validate --path here (not inside serve_stdio) so the user gets a clean error before the stdio loop.
     path: Optional[str] = None
     if args.path:
         resolved = Path(args.path).resolve()

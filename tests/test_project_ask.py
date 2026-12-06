@@ -21,15 +21,13 @@ BODY = {"provider": "openai", "model": "gpt-x", "llm_api_key": "sk-user-key",
 
 @pytest.fixture
 def env(tmp_path, monkeypatch):
-    monkeypatch.setenv("EVARISTE_PUBLIC_SIGNUP", "1")
     store = Store(db_path=tmp_path / "t.db")
     app = FastAPI()
     app.state.store = store
     app.include_router(make_user_router())
     install_error_handlers(app)
     client = TestClient(app)
-    reg = client.post("/user/register", json={"email": "a@b.c", "display_name": "A"}).json()
-    headers = {"Authorization": f"Bearer {reg['api_key']}"}
+    headers: Dict[str, str] = {}
     project = client.post("/user/projects", headers=headers, json={"name": "App"}).json()
 
     seen: Dict[str, Any] = {}
@@ -47,7 +45,7 @@ def env(tmp_path, monkeypatch):
     monkeypatch.setattr(apply_session, "close_apply_session", lambda s: None)
     monkeypatch.setattr(preview, "start", lambda **kw: None)
     return SimpleNamespace(client=client, headers=headers, store=store,
-                           tenant=reg["tenant_id"], project=project["id"], seen=seen)
+                           project=project["id"], seen=seen)
 
 
 def test_text_only_turn_without_checkout(env, monkeypatch) -> None:
@@ -63,9 +61,6 @@ def test_text_only_turn_without_checkout(env, monkeypatch) -> None:
     assert "CHECKOUT" not in env.seen["extra_system"]
     names = {spec["function"]["name"] for spec in env.seen["extra_tool_specs"]}
     assert names == {"db_list", "db_query", "db_execute", "env_list", "env_set", "env_unset"}
-    events = [a["event"] if isinstance(a, dict) else a.event
-              for a in env.store.audit.list(env.tenant)]
-    assert "project.ask" in events
 
 
 def test_the_checkout_opens_off_the_event_loop(env, monkeypatch) -> None:
@@ -100,7 +95,7 @@ def test_edit_turn_commits_rescans_and_reports(env, monkeypatch) -> None:
     monkeypatch.setattr(apply_session, "collect_changes", lambda s: [
         {"path": "app.py", "additions": 3, "deletions": 0, "status": "modified", "patch": ""}])
     monkeypatch.setattr(workspace, "rescan_workspace",
-                        lambda s, store, tid, before=None: (SimpleNamespace(version="v2"), after))
+                        lambda s, store, before=None, **kw: (SimpleNamespace(version="v2"), after))
     monkeypatch.setattr(workspace, "commit_session", lambda s, note, store, snapshot_version: [
         {"repo": "app", "sha": "abc123", "message": note}])
 
@@ -198,11 +193,11 @@ def test_lighter_lights_the_symbol_a_graph_tool_names(monkeypatch) -> None:
     from evariste.services.project_ask import Lighter, LiveTurn
 
     published: list = []
-    monkeypatch.setattr(activity.BUS, "publish", lambda t, p, ev: published.append(ev))
+    monkeypatch.setattr(activity.BUS, "publish", lambda p, ev: published.append(ev))
     ctx = SimpleNamespace(graph=SimpleNamespace(nodes={"app.x": object()}),
                           file_index=[("app.x", "/scan/web/src/a.ts", "acme/web")])
     session = SimpleNamespace(branch="evariste/x", repos=[SimpleNamespace(name="acme/web", path=Path("/w/web"))])
-    light = Lighter(session, "t", "p", ctx)
+    light = Lighter(session, "p", ctx)
     light.graph("inspect", {"id": "app.x", "depth": 2})
     light.graph("seek", {"query": "login"})
     light.file("edit_file", "src/a.ts")
@@ -210,7 +205,7 @@ def test_lighter_lights_the_symbol_a_graph_tool_names(monkeypatch) -> None:
     assert published[0]["via"] == "evariste" and published[2]["type"] == "edit"
 
     published.clear()
-    live = LiveTurn("t", "p")
+    live = LiveTurn("p")
     live.event({"type": "step", "tool": "inspect", "target": "app.x"})
     live.event({"type": "step", "tool": "read_file", "target": "src/a.ts"})
     assert [e["evariste"] for e in published] == [True, False]
@@ -272,7 +267,7 @@ def test_a_failed_turn_saves_its_error(env, monkeypatch) -> None:
 
 
 def test_a_turn_cut_off_by_a_restart_reads_as_interrupted(env) -> None:
-    env.store.chat_turns.start(env.tenant, env.project, "turn-0003-abc",
+    env.store.chat_turns.start(env.project, "turn-0003-abc",
                                chat_id=None, question="q")
     saved = env.client.get(f"/user/projects/{env.project}/chat/turns/turn-0003-abc",
                            headers=env.headers).json()
@@ -300,13 +295,13 @@ def test_cancel_a_running_turn_stops_it_and_preserves_trace(env) -> None:
                 cancelled_seen = True
                 raise
 
-        record = TurnRecord(env.store, env.tenant, env.project, "turn-cancel-live",
+        record = TurnRecord(env.store, env.project, "turn-cancel-live",
                             "chat-live", "long job")
         assert record.start()
         runner = asyncio.create_task(detached(record, slow_turn()))
         await started.wait()
 
-        stopped = cancel_turn(env.store, env.tenant, env.project, "turn-cancel-live")
+        stopped = cancel_turn(env.store, env.project, "turn-cancel-live")
         assert stopped is not None
         assert stopped.status == "cancelled"
         assert stopped.error == "Stopped by user."

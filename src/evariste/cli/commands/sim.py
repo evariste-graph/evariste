@@ -1,10 +1,4 @@
-"""``evariste sim``: open a project's Expo app, as Live runs it, in the iOS Simulator.
-
-Live runs the app's Metro on the server behind Expo's tunnel; this boots an
-iPhone simulator on this Mac, installs the Expo Go build for the app's SDK,
-and opens the tunnel's ``exp://`` address in it. Edits Évariste makes on the
-branch reload on the simulator.
-"""
+"""``evariste sim``: open a project's Expo app, as Live runs it, in the iOS Simulator."""
 
 from __future__ import annotations
 

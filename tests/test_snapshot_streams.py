@@ -33,40 +33,38 @@ def store(tmp_path, monkeypatch) -> Store:
 
 
 def test_latest_is_per_stream(store: Store) -> None:
-    tenant, _ = store.tenants.create(email="a@b.c", display_name="t")
-    store.snapshots.put(tenant.id, "legacy", _graph("old", "x"))
-    store.snapshots.put(tenant.id, "web", _graph("web", "webapp"), stream="local:web")
-    store.snapshots.put(tenant.id, "acm", _graph("acm", "acme"), stream="local:acm")
+    store.snapshots.put("legacy", _graph("old", "x"))
+    store.snapshots.put("web", _graph("web", "webapp"), stream="local:web")
+    store.snapshots.put("acm", _graph("acm", "acme"), stream="local:acm")
 
-    assert store.snapshots.latest(tenant.id, stream="local:web").version == "web"
-    assert store.snapshots.latest(tenant.id, stream="local:acm").version == "acm"
-    assert store.snapshots.latest(tenant.id, stream="local:new").version == "legacy"
+    assert store.snapshots.latest(stream="local:web").version == "web"
+    assert store.snapshots.latest(stream="local:acm").version == "acm"
+    assert store.snapshots.latest(stream="local:new").version == "legacy"
     assert store.snapshots.latest(
-        tenant.id, stream="local:new", legacy_fallback=False) is None
-    assert store.snapshots.latest(tenant.id).version == "acm"
+        stream="local:new", legacy_fallback=False) is None
+    assert store.snapshots.latest().version == "acm"
 
 
 def test_project_never_reads_an_unrelated_upload(store: Store) -> None:
-    tenant, _ = store.tenants.create(email="a@b.c", display_name="t")
-    store.snapshots.put(tenant.id, "web", _graph("web", "webapp"), stream="local:web")
-    store.snapshots.put(tenant.id, "acm", _graph("acm", "acme"), stream="local:acm")
+    store.snapshots.put("web", _graph("web", "webapp"), stream="local:web")
+    store.snapshots.put("acm", _graph("acm", "acme"), stream="local:acm")
 
-    picked = project_snapshot(store, tenant.id, "p1", {"webapp"})
+    picked = project_snapshot(store, "p1", {"webapp"})
     assert picked.version == "web"
 
-    store.snapshots.put(tenant.id, "p1scan", _graph("web2", "webapp"),
+    store.snapshots.put("p1scan", _graph("web2", "webapp"),
                        stream=activity.project_stream("p1"))
-    store.snapshots.put(tenant.id, "acm2", _graph("acm2", "acme"), stream="local:acm")
-    assert project_snapshot(store, tenant.id, "p1", {"webapp"}).version == "p1scan"
-    assert project_snapshot(store, tenant.id, "p2", {"nothing"}) is None
+    store.snapshots.put("acm2", _graph("acm2", "acme"), stream="local:acm")
+    assert project_snapshot(store, "p1", {"webapp"}).version == "p1scan"
+    assert project_snapshot(store, "p2", {"nothing"}) is None
 
 
 def test_watch_events_carry_the_stream() -> None:
     async def run() -> Dict[str, Any]:
         watch = activity.GraphWatch()
         watch.bind_loop(asyncio.get_running_loop())
-        q = watch.subscribe("t1")
-        watch.publish("t1", "v9", "local:acm")
+        q = watch.subscribe()
+        watch.publish("v9", "local:acm")
         return await asyncio.wait_for(q.get(), 2)
 
     assert asyncio.run(run()) == {"version": "v9", "stream": "local:acm"}

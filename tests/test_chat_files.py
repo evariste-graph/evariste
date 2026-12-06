@@ -22,15 +22,13 @@ BODY = {"provider": "anthropic", "model": "claude-x", "llm_api_key": "sk-user-ke
 
 @pytest.fixture
 def env(tmp_path, monkeypatch):
-    monkeypatch.setenv("EVARISTE_PUBLIC_SIGNUP", "1")
     store = Store(db_path=tmp_path / "t.db")
     app = FastAPI()
     app.state.store = store
     app.include_router(make_user_router())
     install_error_handlers(app)
     client = TestClient(app)
-    reg = client.post("/user/register", json={"email": "a@b.c", "display_name": "A"}).json()
-    headers = {"Authorization": f"Bearer {reg['api_key']}"}
+    headers: Dict[str, str] = {}
     project = client.post("/user/projects", headers=headers, json={"name": "App"}).json()
 
     seen: Dict[str, Any] = {}
@@ -52,7 +50,7 @@ def env(tmp_path, monkeypatch):
                            content=data, headers=headers)
 
     return SimpleNamespace(client=client, headers=headers, store=store, upload=upload,
-                           tenant=reg["tenant_id"], project=project["id"], seen=seen)
+                           project=project["id"], seen=seen)
 
 
 def test_upload_reads_the_type_from_the_bytes(env) -> None:
@@ -71,9 +69,9 @@ def test_upload_reads_the_type_from_the_bytes(env) -> None:
 
 def test_account_quota_drops_the_files_used_longest_ago(env) -> None:
     files = env.store.chat_files
-    a = files.put(env.tenant, project_id=None, name="a", kind="text", mime="text/plain",
+    a = files.put(project_id=None, name="a", kind="text", mime="text/plain",
                   data=b"a" * 40, quota=100)
-    b = files.put(env.tenant, project_id=None, name="b", kind="text", mime="text/plain",
+    b = files.put(project_id=None, name="b", kind="text", mime="text/plain",
                   data=b"b" * 40, quota=100)
     from sqlalchemy import update
 
@@ -82,11 +80,11 @@ def test_account_quota_drops_the_files_used_longest_ago(env) -> None:
         s.execute(update(ChatFile).where(ChatFile.id == a.id).values(created_at=100))
         s.execute(update(ChatFile).where(ChatFile.id == b.id).values(created_at=200))
     # ``a`` is older but was just used, so ``b`` is the one to go.
-    files.take(env.tenant, [a.id])
-    files.put(env.tenant, project_id=None, name="c", kind="text", mime="text/plain",
+    files.take([a.id])
+    files.put(project_id=None, name="c", kind="text", mime="text/plain",
               data=b"c" * 40, quota=100)
-    assert set(files.take(env.tenant, [a.id, b.id])) == {a.id}
-    assert files.usage(env.tenant) == (2, 80)
+    assert set(files.take([a.id, b.id])) == {a.id}
+    assert files.usage() == (2, 80)
 
 
 def test_ask_sends_images_beside_the_text(env) -> None:

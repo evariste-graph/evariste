@@ -1,18 +1,9 @@
-"""AST-aware structural skeleton compression for source excerpts.
-
-Turns medium/large symbol bodies into compact skeletons (decorators, signatures,
-types, control-flow headers, calls, returns, raises) while preserving exact
-original line numbers so an LLM can read 3–5× more symbols in the same token
-budget, then ask for ``excerpt(id=…, full=true)`` only on the exact symbols it
-plans to edit.
-
-Lives in :mod:`evariste.graph` (leaf package) so both :mod:`evariste.agent`
-and :mod:`evariste.mcp` can use it without layering violations.
-"""
+"""AST-aware structural skeleton compression for source excerpts."""
 from __future__ import annotations
 
 import ast
 import hashlib
+import os
 import re
 import textwrap
 from typing import List, Optional, Set, Tuple
@@ -43,11 +34,7 @@ _BRACE_METHOD_RE = re.compile(
 
 
 def source_hash(text: str) -> str:
-    """Short stable content hash used by the session dedup ledger.
-
-    Any edit to the file changes this hash immediately, guaranteeing that a
-    dedup pointer is never served after the underlying code has changed.
-    """
+    """Short stable content hash used by the session dedup ledger."""
     return hashlib.sha1(text.encode("utf-8", errors="replace")).hexdigest()[:12]
 
 
@@ -212,6 +199,107 @@ def _collapse_runs(
     return out
 
 
+_TS_SKELETON_HEADER_TYPES = frozenset({
+    "function_declaration", "method_definition", "method_declaration",
+    "constructor_declaration", "class_declaration", "interface_declaration",
+    "type_alias_declaration", "enum_declaration", "struct_declaration",
+    "record_declaration", "export_statement", "import_statement",
+    "import_declaration", "using_directive", "namespace_declaration",
+    "field_declaration", "property_declaration", "decorator",
+    "annotation", "attribute_list",
+})
+
+_TS_SKELETON_VAR_TYPES = frozenset({"lexical_declaration", "variable_declaration"})
+
+_TS_SKELETON_CONTROL_TYPES = frozenset({
+    "if_statement", "else_clause", "switch_statement", "for_statement",
+    "for_in_statement", "for_each_statement", "while_statement",
+    "try_statement", "catch_clause", "finally_clause", "return_statement",
+    "throw_statement", "await_expression", "call_expression",
+    "invocation_expression", "method_invocation",
+})
+
+_TS_PARSER_CACHE: dict = {}
+
+
+def _get_ts_parser(ext: str):
+    if ext in _TS_PARSER_CACHE:
+        return _TS_PARSER_CACHE[ext]
+    parser = None
+    try:
+        from tree_sitter import Language, Parser
+        lang = None
+        if ext in (".ts",):
+            import tree_sitter_typescript as tst
+            lang = Language(tst.language_typescript())
+        elif ext in (".tsx",):
+            import tree_sitter_typescript as tst
+            lang = Language(tst.language_tsx())
+        elif ext in (".js", ".jsx", ".mjs", ".cjs"):
+            import tree_sitter_javascript as tsj
+            lang = Language(tsj.language())
+        elif ext == ".java":
+            import tree_sitter_java as tsja
+            lang = Language(tsja.language())
+        elif ext == ".cs":
+            import tree_sitter_c_sharp as tscs
+            lang = Language(tscs.language())
+        elif ext == ".dart":
+            import tree_sitter_dart as tsd
+            lang = Language(tsd.language())
+        if lang is not None:
+            parser = Parser(lang)
+    except Exception:
+        parser = None
+    _TS_PARSER_CACHE[ext] = parser
+    return parser
+
+
+def _treesitter_keep_indices(lines: List[str], ext: str) -> Optional[Set[int]]:
+    """True AST-driven structural skeleton for TS/JS/Java/C#/Dart via tree-sitter."""
+    parser = _get_ts_parser(ext)
+    if parser is None:
+        return None
+    raw = "\n".join(lines).encode("utf-8", errors="replace")
+    try:
+        tree = parser.parse(raw)
+    except Exception:
+        return None
+    n = len(lines)
+    keep: Set[int] = set()
+    if n > 0:
+        keep.add(0)
+        keep.add(n - 1)
+
+    def walk(node, depth: int) -> None:
+        ntype = node.type
+        r0 = node.start_point[0]
+        r1 = node.end_point[0]
+        if ntype in _TS_SKELETON_HEADER_TYPES:
+            if 0 <= r0 < n:
+                keep.add(r0)
+            # Keep multi-line signatures up to opening brace/arrow (max 4 lines)
+            for ln_i in range(r0, min(n, r0 + 5, r1 + 1)):
+                keep.add(ln_i)
+                if "{" in lines[ln_i] or "=>" in lines[ln_i]:
+                    break
+        elif ntype in _TS_SKELETON_VAR_TYPES and depth <= 1:
+            if 0 <= r0 < n:
+                keep.add(r0)
+        elif ntype in _TS_SKELETON_CONTROL_TYPES and depth <= 6:
+            if 0 <= r0 < n:
+                keep.add(r0)
+            if ntype in ("return_statement", "throw_statement") and (r1 - r0) <= 2:
+                for ln_i in range(r0, min(n, r1 + 1)):
+                    keep.add(ln_i)
+        if depth <= 7:
+            for child in node.named_children:
+                walk(child, depth + 1)
+
+    walk(tree.root_node, 0)
+    return keep if len(keep) >= 2 else None
+
+
 def compress_skeleton(
     code: str,
     *,
@@ -219,43 +307,30 @@ def compress_skeleton(
     start_line: int = 1,
     min_lines: int = DEFAULT_MIN_LINES,
 ) -> Tuple[List[Tuple[Optional[int], str]], bool]:
-    """Compress a symbol's source into a line-numbered structural skeleton.
-
-    Returns ``(rows, was_compressed)`` where each row is ``(lineno, text)``
-    with ``lineno is None`` for collapsed ellipsis markers. If the symbol is
-    short or compression saves less than 20%, returns all lines verbatim with
-    ``was_compressed=False``.
-    """
+    """Compress a symbol's source into a line-numbered structural skeleton."""
     lines = code.splitlines()
+    verbatim = lambda: ([(start_line + i, ln) for i, ln in enumerate(lines)], False)
     if len(lines) < min_lines:
-        return [(start_line + i, ln) for i, ln in enumerate(lines)], False
+        return verbatim()
 
-    ext = ""
-    if file:
-        dot = file.rfind(".")
-        if dot != -1:
-            ext = file[dot:].lower()
-
-    keep: Optional[Set[int]] = None
+    ext = os.path.splitext(file)[1].lower() if file else ""
     comment_prefix = "#"
     if ext == ".py" or (not ext and re.search(r"^\s*(?:async\s+)?(?:def|class)\s+", code, re.M)):
         keep = _python_keep_indices(lines)
-        comment_prefix = "#"
     elif ext in _BRACE_EXTS:
-        keep = _brace_keep_indices(lines)
+        keep = _treesitter_keep_indices(lines, ext) or _brace_keep_indices(lines)
         comment_prefix = "//"
     else:
-        # Generic fallback: try Python AST first, else brace heuristic
         keep = _python_keep_indices(lines)
         if keep is None:
             keep = _brace_keep_indices(lines)
             comment_prefix = "//"
 
     if not keep:
-        return [(start_line + i, ln) for i, ln in enumerate(lines)], False
+        return verbatim()
 
     rows = _collapse_runs(lines, keep, start_line, comment_prefix)
     # Only claim skeleton compression when it materially shrinks the output
     if len(rows) > len(lines) * (1.0 - _MIN_SAVINGS_RATIO):
-        return [(start_line + i, ln) for i, ln in enumerate(lines)], False
+        return verbatim()
     return rows, True

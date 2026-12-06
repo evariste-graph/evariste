@@ -18,8 +18,7 @@ class WorkspaceRepoState(BaseModel):
 
 
 class PreviewApp(BaseModel):
-    """One app of a running preview. Frontends have a ``url``; backends
-    are reached through it, by the ``routes`` the scan found in them."""
+    """One app of a running preview."""
 
     repo: str
     kind: str
@@ -83,8 +82,7 @@ class GitCommit(BaseModel):
 
 
 class GitBranch(BaseModel):
-    """A branch here, on the remote, or both. ``ahead``/``behind`` count
-    commits only here / only on the remote."""
+    """A branch here, on the remote, or both."""
 
     name: str
     current: bool = False
@@ -96,9 +94,7 @@ class GitBranch(BaseModel):
 
 
 class GitSide(BaseModel):
-    """Where the graph or the preview stands in a repo. ``source`` is
-    ``checkout`` when it was built from this checkout, ``import`` when it
-    is the first scan of the default branch."""
+    """Where the graph or the preview stands in a repo."""
 
     branch: str = ""
     sha: str = ""
@@ -132,8 +128,7 @@ View = Literal["chat", "graph", "live"]
 
 
 class GitState(BaseModel):
-    """``GET /projects/{id}/git``: each repo's checkout, branches, and the
-    versions the graph and the preview are on."""
+    """``GET /projects/{id}/git``: each repo's checkout, branches, and the versions the graph and the preview are on."""
 
     repos: List[RepoGit] = Field(default_factory=list)
     graph_version: Optional[str] = None
@@ -142,10 +137,7 @@ class GitState(BaseModel):
 
 
 class GitMove(BaseModel):
-    """Switch to ``branch``, or pull when it is omitted. ``repo`` omitted
-    means every repo; ``create`` makes the branch where it is missing.
-    ``views`` says who moves: the chat's checkout, and the graph and Live
-    (which then follow the chat). A view left out stays where it was."""
+    """Switch to ``branch``, or pull when it is omitted."""
 
     branch: Optional[str] = None
     repo: Optional[str] = None
@@ -167,8 +159,7 @@ class GitRepoBody(BaseModel):
 
 
 class GitView(BaseModel):
-    """Point the graph or Live of one repo (or all) at ``branch``, or back
-    at the chat's branch with ``branch`` omitted."""
+    """Point the graph or Live of one repo (or all) at ``branch``, or back at the chat's branch with ``branch`` omitted."""
 
     view: Literal["graph", "live"]
     branch: Optional[str] = None
@@ -184,8 +175,7 @@ class GitMoveRepo(BaseModel):
 
 
 class GitCheck(BaseModel):
-    """Évariste's check after a move: the graph before and after, and the
-    frontend calls that no longer reach any route."""
+    """Évariste's check after a move: the graph before and after, and the frontend calls that no longer reach any route."""
 
     before: Optional[Dict[str, int]] = None
     after: Optional[Dict[str, int]] = None
@@ -234,10 +224,7 @@ class TestTable(BaseModel):
 
 
 class TestDbView(BaseModel):
-    """``GET /projects/{id}/test-db`` — what previews run against.
-
-    ``url`` is the generated SQLite file's URL. ``custom`` shows the
-    team's variables with passwords masked; values never come back."""
+    """``GET /projects/{id}/test-db`` — what previews run against."""
 
     mode: Literal["generated", "custom"] = "generated"
     engine: Optional[str] = None
@@ -298,8 +285,7 @@ class DataEnvironmentView(BaseModel):
 
 
 class DataEnvironmentUpdate(BaseModel):
-    """Save the team's description. Prefer the chat's model (``model`` /
-    ``provider`` / optional BYOK); without them the plan is keyword-only."""
+    """Save the team's description."""
 
     brief: str = Field(min_length=1, max_length=4000)
     provider: Optional[Literal["openai", "anthropic", "gemini"]] = None

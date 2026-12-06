@@ -1,19 +1,4 @@
-"""Layered architecture view of a graph, built from Évariste's own classes.
-
-Every symbol lands in one layer:
-
-* ``ui``          frontend code that renders (components, pages, hooks)
-* ``client``      frontend code that fetches (``Node.http_calls``)
-* ``api``         HTTP endpoints (``kind == "endpoint"``)
-* ``service``     backend code an endpoint reaches (call / reads edges)
-* ``integration`` backend code labelled ``external_io`` (network, disk…)
-* ``data``        ORM models (:func:`evariste.analysis.stack_audit.orm_models`)
-
-Symbols are grouped by module into clusters; edges between clusters are
-merged and weighted. That keeps a 3,000-node graph at a few dozen boxes.
-:func:`node_detail` is the click: annotations, links, models touched,
-audit breaks and blast radius for one symbol.
-"""
+"""Layered architecture view of a graph, built from Évariste's own classes."""
 from __future__ import annotations
 
 import re
@@ -113,11 +98,7 @@ def _base_names(node: Node) -> Set[str]:
 
 
 def api_schemas(graph: Graph, models: Iterable[str] = ()) -> Dict[str, Node]:
-    """``id → class`` for request/response schemas (pydantic and kin).
-
-    A class is a schema when a base is a schema root or another schema,
-    so ``class UserRead(CamelModel)`` counts once ``CamelModel`` does.
-    Settings classes and ORM models are left out."""
+    """``id → class`` for request/response schemas (pydantic and kin)."""
     skip = set(models)
     classes = [n for n in graph.nodes.values()
                if n.kind == "class" and n.id not in skip and not _is_test(n)
@@ -153,11 +134,7 @@ _FIELDS_MAX = 40
 
 
 def class_fields(source: str) -> List[Dict[str, Any]]:
-    """Columns or fields declared at the top of a class body.
-
-    Reads ``name: type = …`` and ``name = Column(…)`` lines at the body's
-    own indent, so method bodies never count. ``fk`` names the table a
-    ``ForeignKey("table.col")`` points at."""
+    """Columns or fields declared at the top of a class body."""
     lines = source.splitlines()[1:]
     indent: Optional[str] = None
     out: List[Dict[str, Any]] = []
@@ -493,8 +470,7 @@ def build_architecture(graph: Graph, annotations: Iterable[Any] = (),
 
 
 def _first_body_line(code: Optional[str], start: int) -> int:
-    """Absolute line of a function's first statement; ``start + 1`` when
-    the code can't be parsed."""
+    """Absolute line of a function's first statement; ``start + 1`` when the code can't be parsed."""
     import ast
     import textwrap
 
@@ -506,8 +482,7 @@ def _first_body_line(code: Optional[str], start: int) -> int:
 
 
 def endpoint_contract(graph: Graph, node: Node) -> Optional[Dict[str, Any]]:
-    """What a route takes, injects, returns and touches, plus the breaks
-    the stack audit sees on it. ``None`` for anything but an endpoint."""
+    """What a route takes, injects, returns and touches, plus the breaks the stack audit sees on it."""
     if node.kind != "endpoint":
         return None
     from evariste.scanner.source import _annotation_head, get_source
@@ -522,8 +497,7 @@ def endpoint_contract(graph: Graph, node: Node) -> Optional[Dict[str, Any]]:
     schemas = [c for c in api_schemas(graph).values() if c.repo == node.repo]
 
     def model(annotation: Optional[str]) -> Optional[Dict[str, Any]]:
-        """``BillingRead`` → its fields, read from the class source when
-        the scan kept none (a subclass of the project's own base)."""
+        """``BillingRead`` → its fields, read from the class source when the scan kept none (a subclass of the project's own base)."""
         head = _annotation_head(annotation) if annotation else None
         cls = next((c for c in schemas if c.label == head), None)
         if cls is None:

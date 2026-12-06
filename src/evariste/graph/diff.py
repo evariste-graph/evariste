@@ -1,9 +1,4 @@
-"""What changed in the code between a project's consecutive scans.
-
-Diffs two graphs by node id: endpoints and symbols that appeared,
-disappeared, or whose signature changed. Modules and globals are
-ignored; they move with the files and add noise.
-"""
+"""What changed in the code between a project's consecutive scans."""
 from __future__ import annotations
 
 from collections import OrderedDict
@@ -12,7 +7,7 @@ from typing import Any, Dict, List, Optional, Tuple
 from evariste.graph.model import Graph
 
 _KINDS = ("endpoint", "function", "class")
-_CACHE: "OrderedDict[Tuple[str, str, str], Dict[str, Any]]" = OrderedDict()
+_CACHE: "OrderedDict[Tuple[str, str], Dict[str, Any]]" = OrderedDict()
 _CACHE_SIZE = 256
 
 
@@ -59,13 +54,13 @@ def diff_graphs(old: Graph, new: Graph) -> Dict[str, Any]:
     }
 
 
-def cached_diff(store: Any, tenant_id: str, old_v: str, new_v: str) -> Optional[Dict[str, Any]]:
-    key = (tenant_id, old_v, new_v)
+def cached_diff(store: Any, old_v: str, new_v: str) -> Optional[Dict[str, Any]]:
+    key = (old_v, new_v)
     if key in _CACHE:
         _CACHE.move_to_end(key)
         return _CACHE[key]
-    old = store.snapshots.load_graph(tenant_id, old_v)
-    new = store.snapshots.load_graph(tenant_id, new_v)
+    old = store.snapshots.load_graph(old_v)
+    new = store.snapshots.load_graph(new_v)
     if old is None or new is None:
         return None
     out = diff_graphs(old, new)

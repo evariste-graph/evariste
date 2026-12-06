@@ -19,16 +19,14 @@ from evariste.repositories import Store
 
 @pytest.fixture
 def env(tmp_path: Path):
-    store = Store(db_path=tmp_path / "tenants.db")
+    store = Store(db_path=tmp_path / "workspace.db")
     app = FastAPI()
     app.include_router(make_router(store, GraphCache(max_entries=8)))
-    tenant, key = store.tenants.create()
-    project = store.projects.create(tenant_id=tenant.id, name="Shop", description="")
+    project = store.projects.create(name="Shop", description="")
     for i, name in enumerate(("acme/api", "acme/web")):
-        repo = store.repos.create(tenant_id=tenant.id, name=name, provider="github",
+        repo = store.repos.create(name=name, provider="github",
                                  provider_repo_id=str(i), default_branch="main")
-        store.repos.attach(tenant_id=tenant.id, project_id=project.id,
-                                     repo_id=repo.id)
+        store.repos.attach(project_id=project.id, repo_id=repo.id)
     composite = Graph()
     for nid, repo, end in (("acme/web::web.page", "acme/web", 4),
                            ("acme/api::api.handler", "acme/api", 5),
@@ -38,9 +36,9 @@ def env(tmp_path: Path):
                                 file="x.py", line=1, end_line=end, repo=repo))
     composite.add_edge(Edge(source="acme/web::web.page", target="acme/api::api.handler",
                             kind="call"))
-    _snapshot_composite(composite, store, tenant.id, project_stream(project.id))
-    return type("Env", (), {"store": store, "client": TestClient(app), "tenant": tenant,
-                            "auth": {"Authorization": f"Bearer {key}"},
+    _snapshot_composite(composite, store, project_stream(project.id))
+    return type("Env", (), {"store": store, "client": TestClient(app),
+                            "auth": {},
                             "project": project.id})()
 
 
@@ -64,9 +62,9 @@ def test_sync_swaps_only_the_linked_repo(env) -> None:
     assert r.status_code == 200, r.text
     # handler grew, new appeared; kept only moved down the file.
     assert r.json()["changed"] == 2
-    meta = env.store.snapshots.latest(env.tenant.id, stream=project_stream(env.project),
+    meta = env.store.snapshots.latest(stream=project_stream(env.project),
                                      legacy_fallback=False)
-    g = env.store.snapshots.load_graph(env.tenant.id, meta.version)
+    g = env.store.snapshots.load_graph(meta.version)
     assert set(g.nodes) == {"acme/web::web.page", "acme/api::api.handler",
                             "acme/api::api.kept", "acme/api::api.new"}
     assert g.nodes["acme/api::api.new"].repo == "acme/api"
@@ -76,7 +74,7 @@ def test_sync_refuses_foreign_projects_and_repos(env) -> None:
     version = _upload(env)
     r = env.client.post("/v1/projects/prj_nope/sync", headers=env.auth,
                         json={"version": version, "repo": "acme/api"})
-    assert r.status_code == 403
+    assert r.status_code in (403, 404)
     r = env.client.post(f"/v1/projects/{env.project}/sync", headers=env.auth,
                         json={"version": version, "repo": "acme/other"})
     assert r.status_code == 409
@@ -94,21 +92,21 @@ def test_projects_list_carries_repos(env) -> None:
 class _Store:
     class projects:
         @staticmethod
-        def get(tenant_id, project_id):
+        def get(project_id):
             return object() if project_id == "prj_1" else None
 
     class repos:
         @staticmethod
-        def list_for_project(tenant_id, project_id):
+        def list_for_project(project_id):
             return [type("R", (), {"name": "acme/api"})()]
 
 
 def test_linked_session_lights_project_ids(monkeypatch) -> None:
     events = []
-    monkeypatch.setattr(live_link.BUS, "publish", lambda t, p, e: events.append((p, e)))
+    monkeypatch.setattr(live_link.BUS, "publish", lambda p, e: events.append((p, e)))
     params = {"project": "prj_1", "repo": "acme/api", "who": "Ana", "branch": "feat"}
-    assert live_link.LinkedSession.from_query(_Store(), "t", {**params, "repo": "x/y"}, "k") is None
-    s = live_link.LinkedSession.from_query(_Store(), "t", params, "k")
+    assert live_link.LinkedSession.from_query(_Store(), {**params, "repo": "x/y"}, "k") is None
+    s = live_link.LinkedSession.from_query(_Store(), params, "k")
     s.open()
     assert events[-1][1]["type"] == "presence"
     assert events[-1][1]["sessions"][0]["who"] == "Ana"

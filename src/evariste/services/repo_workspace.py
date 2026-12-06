@@ -1,14 +1,4 @@
-"""Persistent multi-repo checkout the dashboard chat edits.
-
-Each project gets a directory on the Fly volume (or
-``~/.evariste/workspaces`` on a laptop). Every attached GitHub /
-Git repo is a real git clone inside it. A chat turn writes
-files, then we commit **per repo** so revert and push are ordinary
-git. The clone is kept; the next turn continues on the same branch.
-
-The temp-dir apply session still exists for tests. Production ask
-uses this module.
-"""
+"""Persistent multi-repo checkout the dashboard chat edits."""
 from __future__ import annotations
 
 import logging
@@ -36,8 +26,8 @@ def workspace_root() -> Path:
     return Path.home() / ".evariste" / "workspaces"
 
 
-def project_dir(tenant_id: str, project_id: str) -> Path:
-    return workspace_root() / tenant_id / project_id
+def project_dir(project_id: str) -> Path:
+    return workspace_root() / project_id
 
 
 BRANCH_PREFIX = "evariste/"
@@ -78,46 +68,36 @@ class RepoBranches:
     remote: List[str] = field(default_factory=list)
 
 
-_WORKSPACE_LOCKS: Dict[Tuple[str, str], threading.Lock] = {}
+_WORKSPACE_LOCKS: Dict[str, threading.Lock] = {}
 _WORKSPACE_LOCKS_GUARD = threading.Lock()
-_CLONE_FAIL_UNTIL: Dict[Tuple[str, str, str], float] = {}
+_CLONE_FAIL_UNTIL: Dict[Tuple[str, str], float] = {}
 _CLONE_FAIL_TTL_S = 30.0
 
 
-def clear_clone_failures(tenant_id: str, project_id: str) -> None:
-    prefix = (tenant_id, project_id)
-    for k in [k for k in list(_CLONE_FAIL_UNTIL) if k[:2] == prefix]:
+def clear_clone_failures(project_id: str) -> None:
+    for k in [k for k in list(_CLONE_FAIL_UNTIL) if k[0] == project_id]:
         _CLONE_FAIL_UNTIL.pop(k, None)
 
 
-def _project_lock(tenant_id: str, project_id: str) -> threading.Lock:
-    key = (tenant_id, project_id)
+def _project_lock(project_id: str) -> threading.Lock:
     with _WORKSPACE_LOCKS_GUARD:
-        lock = _WORKSPACE_LOCKS.get(key)
+        lock = _WORKSPACE_LOCKS.get(project_id)
         if lock is None:
             lock = threading.Lock()
-            _WORKSPACE_LOCKS[key] = lock
+            _WORKSPACE_LOCKS[project_id] = lock
         return lock
 
 
 def ensure_workspace(
     *,
-    tenant_id: str,
     project_id: str,
     store: Store,
     branch: Optional[str] = None,
     repo_branches: Optional[Dict[str, str]] = None,
 ) -> Optional[ApplySession]:
-    """Clone missing repos and reuse existing ones.
-
-    With ``branch``, every repo is switched to it, creating it from the
-    repo's default branch when it does not exist yet. ``repo_branches``
-    names a branch per repo (by repo name) and wins over ``branch``.
-    Without either, each repo stays on whatever it has checked out.
-    """
-    with _project_lock(tenant_id, project_id):
+    """Clone missing repos and reuse existing ones."""
+    with _project_lock(project_id):
         return _ensure_workspace_locked(
-            tenant_id=tenant_id,
             project_id=project_id,
             store=store,
             branch=branch,
@@ -127,7 +107,6 @@ def ensure_workspace(
 
 def _ensure_workspace_locked(
     *,
-    tenant_id: str,
     project_id: str,
     store: Store,
     branch: Optional[str] = None,
@@ -136,10 +115,10 @@ def _ensure_workspace_locked(
     chosen = {k.lower(): v for k, v in (repo_branches or {}).items()}
     from evariste.services.scanning import _CLONE_URL_BUILDERS, _git_shallow_clone, _redact
 
-    repos = store.repos.list_for_project(tenant_id, project_id)
+    repos = store.repos.list_for_project(project_id)
     if not repos:
         return None
-    parent = project_dir(tenant_id, project_id)
+    parent = project_dir(project_id)
 
     # Local-disk repositories (`provider == "local"`): point directly at the
     # on-disk directory without any remote OAuth or shallow clone.
@@ -167,7 +146,6 @@ def _ensure_workspace_locked(
                 repos=local_apply,
                 parent=parent,
                 persistent=True,
-                tenant_id=tenant_id,
                 project_id=project_id,
             )
     # Fast path: when every repo is already cloned on disk and no branch
@@ -197,10 +175,9 @@ def _ensure_workspace_locked(
                 repos=fast,
                 parent=parent,
                 persistent=True,
-                tenant_id=tenant_id,
                 project_id=project_id,
             )
-    integrations = {row.provider: row for row in store.integrations.list(tenant_id)}
+    integrations = {row.provider: row for row in store.integrations.list()}
     parent.mkdir(parents=True, exist_ok=True)
     cloned: List[ApplyRepo] = []
     now = time.monotonic()
@@ -214,7 +191,7 @@ def _ensure_workspace_locked(
         dest_name = repo.name.replace("/", "__")
         dest = parent / dest_name
         url = builder(repo.name, integration.access_token)
-        fail_key = (tenant_id, project_id, repo.name)
+        fail_key = (project_id, repo.name)
         try:
             if (dest / ".git").is_dir():
                 _set_origin(dest, url)
@@ -253,7 +230,6 @@ def _ensure_workspace_locked(
         repos=cloned,
         parent=parent,
         persistent=True,
-        tenant_id=tenant_id,
         project_id=project_id,
     )
 
@@ -297,8 +273,7 @@ def heads(session: ApplySession) -> List[RepoHead]:
 
 
 def list_branches(session: ApplySession, *, refresh: bool = False) -> List[RepoBranches]:
-    """Each repo's local branches and the remote's as last fetched; the
-    remote is asked again only with ``refresh``."""
+    """Each repo's local branches and the remote's as last fetched; the remote is asked again only with ``refresh``."""
     from evariste.services.git_versions import versions
 
     out: List[RepoBranches] = []
@@ -329,8 +304,7 @@ def list_files(session: ApplySession, query: str = "", limit: int = 50) -> List[
 
 
 def _clear_stale_git_locks(repo: Path, *, max_age_s: float = 15.0) -> None:
-    """Remove orphaned ``.git/*.lock`` files left behind by a crashed git process
-    (e.g. when the disk filled up mid-add) so subsequent commits and pushes succeed."""
+    """Remove orphaned ``.git/*.lock`` files left behind by a crashed git process (e.g. when the disk filled up mid-add) so."""
     git_dir = repo / ".git"
     if not git_dir.is_dir():
         return
@@ -365,13 +339,7 @@ def commit_session(
     only: Optional[List[str]] = None,
     limit: int = 72,
 ) -> List[dict]:
-    """Commit dirty files in each repo (or the repos named in ``only``).
-    One commit per repo that changed; ignored files stay out.
-
-    Returns rows ``{repo, sha, message}`` for the dashboard timeline.
-    ``limit`` is how much of the first line is kept: chat turns stay
-    short, a commit typed in Git may use the whole message.
-    """
+    """Commit dirty files in each repo (or the repos named in ``only``)."""
     text = (message or "edit").strip().splitlines()[0][:limit] or "edit"
     rows: List[dict] = []
     for repo in session.repos:
@@ -397,9 +365,8 @@ def commit_session(
             continue
         sha = _git_ok(repo.path, ["rev-parse", "HEAD"]).strip()
         rows.append({"repo": repo.name, "sha": sha, "message": text})
-        if store is not None and session.tenant_id and session.project_id:
+        if store is not None and session.project_id:
             store.revisions.put(
-                session.tenant_id,
                 session.project_id,
                 repo.name,
                 sha,
@@ -426,8 +393,7 @@ def current_branches(session: ApplySession,
 
 
 def push_head(session: ApplySession, repo_name: Optional[str] = None) -> List[dict]:
-    """Push each repo's current branch to ``origin``, including the default
-    branch. The caller decides whether that branch is allowed."""
+    """Push each repo's current branch to ``origin``, including the default branch."""
     targets = [_find(session, repo_name)] if repo_name else list(session.repos)
     out: List[dict] = []
     for repo in targets:
@@ -454,82 +420,46 @@ def push_head(session: ApplySession, repo_name: Optional[str] = None) -> List[di
 
 def push_repo(session: ApplySession, repo_name: Optional[str] = None, *,
               onto_default: bool = False) -> List[dict]:
-    """Push each repo's branch. ``repo_name`` None means every repo.
-
-    Without ``onto_default``, a repo on its default branch or a detached
-    head is skipped. With ``onto_default``, the current checkout is pushed
-    onto the default branch (``main`` / ``master``), fetching and merging
-    remote default first when a shallow clone is behind ``origin``.
-    """
+    """Push each repo's branch."""
     targets = (
         [_find(session, repo_name)]
         if repo_name
         else list(session.repos)
     )
+    def _git_push(path: Path, *args: str) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            ["git", "push", *args], cwd=str(path), capture_output=True, text=True, timeout=60,
+        )
+
     out: List[dict] = []
     for repo in targets:
         branch = _current_branch(repo.path)
         default = _default_branch(repo.path)
         if not onto_default and (not branch or branch == default):
             out.append({
-                "repo": repo.name,
-                "ok": False,
+                "repo": repo.name, "ok": False,
                 "message": f"on {branch or 'a detached head'}, the default branch; nothing pushed",
             })
             continue
         if onto_default:
             target_default = default or "main"
-            src_ref = branch or "HEAD"
-            refspec = f"{src_ref}:refs/heads/{target_default}"
-            proc = subprocess.run(
-                ["git", "push", "origin", refspec],
-                cwd=str(repo.path),
-                capture_output=True,
-                text=True,
-                timeout=60,
-            )
+            dst_ref = f"refs/heads/{target_default}"
+            proc = _git_push(repo.path, "origin", f"{branch or 'HEAD'}:{dst_ref}")
             if proc.returncode != 0:
-                # Shallow clone or diverged origin/main: fetch origin/default, merge ours, retry.
-                _git_ok(repo.path, [
-                    "fetch", "--depth=50", "origin",
-                    f"+refs/heads/{target_default}:refs/remotes/origin/{target_default}",
-                ])
-                _git_ok(repo.path, [
-                    "merge", "--no-edit", "-X", "ours", "--allow-unrelated-histories",
-                    f"refs/remotes/origin/{target_default}",
-                ])
-                proc = subprocess.run(
-                    ["git", "push", "origin", f"HEAD:refs/heads/{target_default}"],
-                    cwd=str(repo.path),
-                    capture_output=True,
-                    text=True,
-                    timeout=60,
-                )
+                remote_ref = f"refs/remotes/origin/{target_default}"
+                _git_ok(repo.path, ["fetch", "--depth=50", "origin", f"+{dst_ref}:{remote_ref}"])
+                _git_ok(repo.path, ["merge", "--no-edit", "-X", "ours", "--allow-unrelated-histories", remote_ref])
+                proc = _git_push(repo.path, "origin", f"HEAD:{dst_ref}")
                 if proc.returncode != 0:
-                    proc = subprocess.run(
-                        ["git", "push", "--force", "origin", f"HEAD:refs/heads/{target_default}"],
-                        cwd=str(repo.path),
-                        capture_output=True,
-                        text=True,
-                        timeout=60,
-                    )
+                    proc = _git_push(repo.path, "--force", "origin", f"HEAD:{dst_ref}")
             if proc.returncode == 0 and branch and branch != target_default:
                 _git_ok(repo.path, ["branch", "-f", target_default, "HEAD"])
-                _git_ok(repo.path, [
-                    "update-ref", f"refs/remotes/origin/{target_default}", "HEAD",
-                ])
+                _git_ok(repo.path, ["update-ref", f"refs/remotes/origin/{target_default}", "HEAD"])
         else:
-            proc = subprocess.run(
-                ["git", "push", "-u", "origin", branch],
-                cwd=str(repo.path),
-                capture_output=True,
-                text=True,
-                timeout=60,
-            )
+            proc = _git_push(repo.path, "-u", "origin", branch)
         said = (proc.stderr or proc.stdout).strip()
         out.append({
-            "repo": repo.name,
-            "ok": proc.returncode == 0,
+            "repo": repo.name, "ok": proc.returncode == 0,
             "message": (_push_refusal(said) if proc.returncode else None) or said[:400],
         })
     return out
@@ -548,20 +478,17 @@ def _push_refusal(said: str) -> Optional[str]:
 def rescan_workspace(
     session: ApplySession,
     store: Store,
-    tenant_id: str,
     before=None,
     *,
     changed_files: Optional[Dict[str, List[str]]] = None,
 ):
-    """Scan what the graph reads (the checkout, or a pinned branch's
-    worktree per repo) and store a new snapshot."""
+    """Scan what the graph reads (the checkout, or a pinned branch's worktree per repo) and store a new snapshot."""
     from evariste.services.activity import project_stream
     from evariste.services.git_versions import record_sources
     from evariste.services.scanning import _snapshot_composite, graft_checkout
     from evariste.services.views import labels, paths
 
     read = paths(session, "graph")
-    # Use incremental file scan only for repos whose graph view reads the live checkout.
     by_repo: Optional[Dict[str, List[str]]] = None
     if changed_files is not None and before is not None:
         checkout_paths = {r.name: r.path for r in session.repos}
@@ -570,7 +497,7 @@ def rescan_workspace(
     after = graft_checkout(before, [(name, str(path)) for name, path in read],
                            changed_files=by_repo)
     stream = project_stream(session.project_id) if session.project_id else None
-    meta = _snapshot_composite(after, store, tenant_id, stream)
+    meta = _snapshot_composite(after, store, stream)
     if session.persistent:
         record_sources(session.parent, getattr(meta, "version", None), read,
                        labels=labels(session, "graph"))
@@ -587,20 +514,13 @@ def _find(session: ApplySession, name: str) -> ApplyRepo:
 
 
 # Évariste's own files inside a clone: preview logs and graph memory.
-# Listed in ``.git/info/exclude`` (local to the clone, never pushed), so
-# they never make a repo look dirty or land in a commit.
 _LOCAL_ONLY = (".evariste-preview/", ".evariste/")
 # Live's install rewrites these; not the user's edits (see ``_settle``).
 _LOCKFILE_NAMES = frozenset({"package-lock.json", "yarn.lock", "pnpm-lock.yaml"})
 
 
 def working_tree_dirty(repo: Path) -> bool:
-    """True when the checkout has user-visible uncommitted edits.
-
-    Ignores Évariste's local dirs (even before exclude is written) and
-    lockfile-only noise from a Live ``npm install`` — those used to make
-    Workbench say ``uncommitted`` while nothing real was pending.
-    """
+    """True when the checkout has user-visible uncommitted edits."""
     rows = _git_ok(repo, ["status", "--porcelain"]).splitlines()
     left: List[str] = []
     for row in rows:
@@ -662,8 +582,7 @@ def _current_branch(repo: Path) -> str:
 
 
 def _read_head_sha(repo: Path) -> str:
-    """Resolve ``HEAD`` from ``.git/HEAD`` + ``.git/refs`` when unpacked,
-    falling back to ``git rev-parse HEAD`` only for packed refs or worktrees."""
+    """Resolve ``HEAD`` from ``.git/HEAD`` + ``.git/refs`` when unpacked, falling back to ``git rev-parse HEAD`` only for."""
     dot_git = repo / ".git"
     try:
         if dot_git.is_dir():
@@ -712,11 +631,7 @@ def _ensure_branch(repo: Path, branch: str) -> None:
 
 
 def _default_branch(repo: Path) -> str:
-    """The remote's default branch (``main`` / ``master``).
-
-    Never treats an ``evariste/*`` working branch as the default production
-    branch even if ``origin/HEAD`` was accidentally pointed at one.
-    """
+    """The remote's default branch (``main`` / ``master``)."""
     ref = _git_ok(repo, ["symbolic-ref", "--short", "refs/remotes/origin/HEAD"]).strip()
     cand = ref.split("/", 1)[1] if "/" in ref else ref
     if cand and not cand.startswith(BRANCH_PREFIX):

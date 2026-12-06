@@ -10,17 +10,10 @@ from pathlib import Path
 from typing import Any, AsyncIterator, Dict, List, Optional, Tuple
 
 import httpx
-from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
+from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from fastapi.responses import StreamingResponse
 
-from evariste.api.deps import _get_store, _user_dep
-from evariste.auth.tenancy import (
-    Tenant,
-    TenantNotFound,
-    TenantSuspended,
-    parse_bearer,
-    resolve_bearer_any,
-)
+from evariste.api.deps import _get_store
 from evariste.repositories import Store
 from evariste.schemas.workspace import PreviewApp, RunAppsBody, WorkspaceState
 from evariste.services.project_graph import graph_with_memory
@@ -41,9 +34,7 @@ _PROXY_COOL_STEPS = (3.0, 8.0, 15.0, 30.0, 60.0)
 
 
 def _proxy_client() -> httpx.AsyncClient:
-    """Shared async client for Live preview proxying so 50+ module fetches
-    per page load reuse keep-alive localhost sockets instead of allocating
-    a fresh client and connection pool on every file."""
+    """Shared async client for Live preview proxying so 50+ module fetches per page load reuse keep-alive localhost sockets."""
     global _PROXY_CLIENT, _PROXY_CLIENT_LOOP
     try:
         loop = asyncio.get_running_loop()
@@ -104,11 +95,7 @@ def _set_live_cookie(
     preview_hash: Optional[str] = None,
     project_id: Optional[str] = None,
 ) -> None:
-    """HttpOnly cookie so the Live iframe and its JS/CSS authenticate.
-
-    ``fetch`` can send ``Authorization``; a document request cannot.
-    Path is scoped to this project's permanent ``/p/{hash}`` proxy.
-    """
+    """HttpOnly cookie so the Live iframe and its JS/CSS authenticate."""
     response.set_cookie(
         key=_LIVE_COOKIE,
         value=token,
@@ -142,11 +129,7 @@ def _no_frontend_page(session: Any) -> str:
 
 
 def _building_page(svc: Any, *, refresh_sec: Optional[float] = 3.0) -> str:
-    """What Live shows while a web app's dev server is not answering yet.
-
-    ``refresh_sec`` is the meta-refresh interval. Pass ``None`` to stop
-    auto-reload (process dead, or upstream cooled after repeated fails).
-    """
+    """What Live shows while a web app's dev server is not answering yet."""
     from html import escape
 
     from evariste.services.preview import _pid_alive, last_log_line
@@ -187,38 +170,6 @@ def _offline_preview_page() -> str:
     )
 
 
-def _live_access(request: Request, store: Store, project_id: str) -> Tuple[str, bool]:
-    """The tenant a Live request belongs to, and whether it came in on the
-    Live cookie. The cookie is asked first: once the previewed app logs in
-    it sends its own ``Authorization``, which is the app's, not ours."""
-    from evariste.services.preview import by_live_cookie
-    session = by_live_cookie(project_id, request.cookies.get(_LIVE_COOKIE) or "")
-    if session is not None and store.projects.get(session.tenant_id, project_id) is not None:
-        return session.tenant_id, True
-    return _live_tenant_id(request, store, project_id), False
-
-
-def _live_tenant_id(request: Request, store: Store, project_id: str) -> str:
-    raw = parse_bearer(request.headers.get("authorization"))
-    if not raw:
-        raw = request.query_params.get("token")
-    if raw:
-        try:
-            tenant, _ = resolve_bearer_any(raw, store=store)
-        except (TenantNotFound, TenantSuspended):
-            raise HTTPException(status_code=401, detail="invalid_credentials")
-        if store.projects.get(tenant.id, project_id) is None:
-            raise HTTPException(status_code=404, detail="project not found")
-        return tenant.id
-    from evariste.services.preview import by_live_cookie
-    session = by_live_cookie(project_id, request.cookies.get(_LIVE_COOKIE) or "")
-    if session is None:
-        raise HTTPException(status_code=401, detail="invalid_credentials")
-    if store.projects.get(session.tenant_id, project_id) is None:
-        raise HTTPException(status_code=404, detail="project not found")
-    return session.tenant_id
-
-
 def _preview_apps(
     preview: Any,
     *,
@@ -257,64 +208,37 @@ def _preview_apps(
     return apps
 
 
-def _require_preview_room(store: Store, tenant_id: str, project_id: str) -> None:
-    del store, tenant_id, project_id
-
-
 @router.post("/projects/{project_id}/preview/start", response_model=WorkspaceState)
 def start_preview_endpoint(
     project_id: str,
     response: Response,
-    auth: Tuple[Tenant, Optional[str]] = Depends(_user_dep),
     store: Store = Depends(_get_store),
 ) -> WorkspaceState:
     """Start localhost watch processes and return the proxy URL."""
     from evariste.api.routers.projects.workspace import _require_workspace, get_workspace
 
-    tenant, _ = auth
-    if store.projects.get(tenant.id, project_id) is None:
+    if store.projects.get(project_id) is None:
         raise HTTPException(status_code=404, detail="project not found")
     from evariste.services.views import start_live
-    _require_preview_room(store, tenant.id, project_id)
-    session = _require_workspace(tenant.id, project_id, store)
-    graph, _tags, _version, _anns = graph_with_memory(store, tenant.id, project_id)
-    start_live(session, store, tenant.id, project_id, graph)
-    return get_workspace(project_id, response, auth, store)
+    session = _require_workspace(project_id, store)
+    graph, _tags, _version, _anns = graph_with_memory(store, project_id)
+    start_live(session, store, project_id, graph)
+    return get_workspace(project_id, response, store)
 
 
 @router.get("/projects/{project_id}/preview/logs")
 async def stream_preview_logs(
     project_id: str,
     request: Request,
-    token: Optional[str] = Query(default=None),
     store: Store = Depends(_get_store),
 ) -> StreamingResponse:
-    """SSE: live build / install lines for every app in this project's preview.
-
-    Browsers use ``EventSource``, which cannot set ``Authorization``, so the
-    session JWT (or API key) rides in ``?token=`` like the activity socket.
-    """
+    """SSE: live build / install lines for every app in this project's preview."""
     from evariste.services.preview import (
         _pid_alive, current as preview_current, listening, log_since, log_tail,
     )
 
-    raw = token or parse_bearer(request.headers.get("Authorization"))
-    if not raw:
-        raise HTTPException(status_code=401, detail="missing token")
-
-    def _auth_sse():
-        try:
-            t, uid = resolve_bearer_any(raw, store=store)
-        except (TenantNotFound, TenantSuspended) as exc:
-            raise HTTPException(status_code=401, detail=str(exc)) from exc
-        if store.projects.get(t.id, project_id) is None:
-            raise HTTPException(status_code=404, detail="project not found")
-        from evariste.services.teams import project_access
-        if project_access(store, t.id, uid, project_id).level == "none":
-            raise HTTPException(status_code=403, detail="no access to this project")
-        return t
-
-    tenant = await asyncio.to_thread(_auth_sse)
+    if await asyncio.to_thread(store.projects.get, project_id) is None:
+        raise HTTPException(status_code=404, detail="project not found")
 
     def _log_size(svc: Any) -> int:
         from evariste.services.preview import log_path_for
@@ -328,70 +252,38 @@ async def stream_preview_logs(
         seeded: set[str] = set()
         last_status: Dict[str, Tuple[bool, bool]] = {}
         ticks = 0
+        def _sse(payload: Dict[str, Any]) -> bytes:
+            return f"data: {json.dumps(payload)}\n\n".encode()
+
         while True:
             if await request.is_disconnected():
                 break
             ticks += 1
-            session = preview_current(tenant.id, project_id)
+            session = preview_current(project_id)
             if session is None or not session.services:
                 if ticks % 4 == 1:
-                    yield f"data: {json.dumps({'type': 'idle', 'running': False})}\n\n".encode()
+                    yield _sse({"type": "idle", "running": False})
                 await asyncio.sleep(0.5)
                 continue
             emitted = False
             for svc in session.services:
                 alive = _pid_alive(svc.pid)
                 ready = alive and listening(svc.port)
-                if svc.repo not in seeded:
+                is_seed = svc.repo not in seeded
+                if is_seed:
                     seeded.add(svc.repo)
                     offsets[svc.repo] = _log_size(svc)
-                    for line in log_tail(svc, n=120):
-                        emitted = True
-                        yield (
-                            "data: "
-                            + json.dumps({
-                                "type": "log", "repo": svc.repo, "kind": svc.kind,
-                                "line": line, "backlog": True,
-                                "running": alive, "ready": ready,
-                            })
-                            + "\n\n"
-                        ).encode()
-                    last_status[svc.repo] = (alive, ready)
-                    emitted = True
-                    yield (
-                        "data: "
-                        + json.dumps({
-                            "type": "status", "repo": svc.repo, "kind": svc.kind,
-                            "running": alive, "ready": ready,
-                        })
-                        + "\n\n"
-                    ).encode()
-                    continue
-                lines, offsets[svc.repo] = log_since(svc, offsets.get(svc.repo, 0))
+                    lines = log_tail(svc, n=120)
+                else:
+                    lines, offsets[svc.repo] = log_since(svc, offsets.get(svc.repo, 0))
+                base = {"repo": svc.repo, "kind": svc.kind, "running": alive, "ready": ready}
                 for line in lines:
                     emitted = True
-                    yield (
-                        "data: "
-                        + json.dumps({
-                            "type": "log", "repo": svc.repo, "kind": svc.kind,
-                            "line": line, "backlog": False,
-                            "running": alive, "ready": ready,
-                        })
-                        + "\n\n"
-                    ).encode()
-                if last_status.get(svc.repo) != (alive, ready):
+                    yield _sse({"type": "log", "line": line, "backlog": is_seed, **base})
+                if is_seed or last_status.get(svc.repo) != (alive, ready):
                     last_status[svc.repo] = (alive, ready)
                     emitted = True
-                    yield (
-                        "data: "
-                        + json.dumps({
-                            "type": "status", "repo": svc.repo, "kind": svc.kind,
-                            "running": alive, "ready": ready,
-                        })
-                        + "\n\n"
-                    ).encode()
-            # Send a heartbeat comment every ~8s so reverse proxies never drop
-            # the SSE stream while the user is browsing the running preview.
+                    yield _sse({"type": "status", **base})
             if not emitted and ticks % 20 == 0:
                 yield b": keepalive\n\n"
             await asyncio.sleep(0.4)
@@ -412,23 +304,20 @@ def run_preview_apps(
     project_id: str,
     body: RunAppsBody,
     response: Response,
-    auth: Tuple[Tenant, Optional[str]] = Depends(_user_dep),
     store: Store = Depends(_get_store),
 ) -> WorkspaceState:
     """Start these repos' apps in Live, or restart them; the others keep running."""
     from evariste.api.routers.projects.workspace import _require_workspace, get_workspace
 
-    tenant, _ = auth
-    if store.projects.get(tenant.id, project_id) is None:
+    if store.projects.get(project_id) is None:
         raise HTTPException(status_code=404, detail="project not found")
     from evariste.services.views import run_live
-    _require_preview_room(store, tenant.id, project_id)
-    session = _require_workspace(tenant.id, project_id, store)
-    graph, _tags, _version, _anns = graph_with_memory(store, tenant.id, project_id)
-    problems = run_live(session, store, tenant.id, project_id, graph, body.repos)
+    session = _require_workspace(project_id, store)
+    graph, _tags, _version, _anns = graph_with_memory(store, project_id)
+    problems = run_live(session, store, project_id, graph, body.repos)
     if problems and len(problems) == len(body.repos):
         raise HTTPException(status_code=422, detail="; ".join(problems))
-    state = get_workspace(project_id, response, auth, store)
+    state = get_workspace(project_id, response, store)
     state.preview_errors = problems + state.preview_errors
     return state
 
@@ -438,24 +327,22 @@ def stop_preview_endpoint(
     project_id: str,
     response: Response,
     body: Optional[RunAppsBody] = None,
-    auth: Tuple[Tenant, Optional[str]] = Depends(_user_dep),
     store: Store = Depends(_get_store),
 ) -> WorkspaceState:
     """Stop the preview, or with ``repos`` only those apps."""
     from evariste.api.routers.projects.workspace import get_workspace
 
-    tenant, _ = auth
-    if store.projects.get(tenant.id, project_id) is None:
+    if store.projects.get(project_id) is None:
         raise HTTPException(status_code=404, detail="project not found")
     from evariste.services.preview import current, stop as stop_preview, stop_apps
     if body is not None:
-        stop_apps(tenant.id, project_id, body.repos)
+        stop_apps(project_id, body.repos)
     else:
-        stop_preview(tenant.id, project_id)
-    if current(tenant.id, project_id) is None:
-        h = store.projects.ensure_preview_hash(tenant.id, project_id)
+        stop_preview(project_id)
+    if current(project_id) is None:
+        h = store.projects.ensure_preview_hash(project_id)
         _clear_live_cookie(response, preview_hash=h, project_id=project_id)
-    return get_workspace(project_id, response, auth, store)
+    return get_workspace(project_id, response, store)
 
 
 @router.api_route(
@@ -477,8 +364,9 @@ def live_preview_proxy(
     """Legacy Live path — permanent link is ``/p/{preview_hash}/``."""
     from fastapi.responses import RedirectResponse
 
-    tenant_id, _via = _live_access(request, store, project_id)
-    h = store.projects.ensure_preview_hash(tenant_id, project_id)
+    if store.projects.get(project_id) is None:
+        raise HTTPException(status_code=404, detail="project not found")
+    h = store.projects.ensure_preview_hash(project_id)
     if not h:
         raise HTTPException(status_code=404, detail="preview is not running")
     dest = f"/p/{h}/{path}" if path else f"/p/{h}/"
@@ -490,7 +378,6 @@ def live_preview_proxy(
 async def serve_live_proxy(
     request: Request,
     *,
-    tenant_id: str,
     project_id: str,
     path: str,
     via_cookie: bool,
@@ -506,20 +393,18 @@ async def serve_live_proxy(
     )
     from evariste.services.preview import current as preview_current
 
-    session = preview_current(tenant_id, project_id)
+    session = preview_current(project_id)
     if session is None:
         req_app = request.scope.get("app") if hasattr(request, "scope") else getattr(request, "app", None)
         req_store = getattr(req_app, "state", None)
         app_store = getattr(req_store, "store", None) if req_store is not None else None
         if app_store is not None:
-            session = await asyncio.to_thread(resume_if_killed_by_deploy, app_store, tenant_id, project_id)
+            session = await asyncio.to_thread(resume_if_killed_by_deploy, app_store, project_id)
     if session is None or not session.services:
         return StarletteResponse(
             content=_offline_preview_page(), status_code=503, media_type="text/html",
         )
-    # Browser-facing base must be the permanent hash path. Vite may still be
-    # listening on an older ``session.public_base`` (pre-hash Live); upstream
-    # keeps using ``svc.base``, while HTML/shim always speak ``/p/{hash}/``.
+    # Browser-facing base must be the permanent hash path.
     launch_root = session.public_base if session.public_base.endswith("/") else session.public_base + "/"
     public = f"/p/{preview_hash}/" if preview_hash else launch_root
     suffix = path or ""

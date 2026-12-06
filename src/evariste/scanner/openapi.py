@@ -1,45 +1,4 @@
-"""Emit an OpenAPI 3.1 spec directly from the static graph.
-
-This module is a **pure graph query**: it never re-parses source and
-never calls into a running server.  Everything it needs — HTTP route,
-function signature, parameter annotations, Pydantic field tables — is
-already stored on :class:`evariste.graph.model.Node` by the AST walker.
-
-Scope
-=====
-
-For each endpoint node in the graph we emit:
-
-* ``method``  — ``GET`` | ``POST`` | …  parsed from ``Node.route``.
-* ``path``    — normalised to OpenAPI braces (``:id`` → ``{id}``).
-* ``parameters`` — path params inferred from the brace pattern.
-* ``requestBody`` — the first body-shaped parameter.  A parameter is
-  body-shaped when its annotation resolves to a Pydantic class
-  already present in the graph (``pattern`` contains ``pydantic_model``).
-* ``responses["200"]`` — if the function signature declares a return
-  annotation that resolves to a known Pydantic class, we emit its
-  schema; otherwise an empty schema.
-* ``components.schemas`` — one entry per Pydantic class referenced,
-  with ``properties`` + ``required`` derived from each field's default
-  (no default or ``Field(...)``, and no ``Optional[…]`` wrapper ⇒ required).
-* Responses use ``status_code=`` and ``response_model=`` from the route
-  decorator when given, else ``200`` and the return annotation.
-
-Deliberate v1 limitations (documented so the diff below handles them
-sanely instead of pretending they don't exist):
-
-* Query / header / cookie parameters are **not distinguished** from
-  path params for v1 — we only emit path parameters.  Everything else
-  that isn't a Pydantic body is dropped.  Adding this is one more
-  decorator pass on the endpoint ``params`` dict.
-* Only Python/FastAPI shapes are first-class.  Express ``:id`` paths
-  are normalised, but TS-side request/response typing is skipped
-  until the TS visitor records parameter annotations.
-
-Despite those limits the diff built on top of this spec catches the
-single thing we care about today: a route or required field appeared
-on one side of the mesh and not the other.
-"""
+"""Emit an OpenAPI 3.1 spec directly from the static graph."""
 from __future__ import annotations
 
 import ast
@@ -61,10 +20,7 @@ _KNOWN_METHODS: frozenset = frozenset(
 _COLON_PARAM_RE = re.compile(r":([A-Za-z_][A-Za-z0-9_]*)")
 _BRACE_PARAM_RE = re.compile(r"\{([A-Za-z_][A-Za-z0-9_]*)\}")
 
-# Return-annotation extraction from a ``signature`` string like
-# ``(x: int, body: UserCreate) -> User``.  We only need the type
-# token after ``->``; anything fancier (unions, generics) is kept
-# as its raw string and used as a lookup key against known schemas.
+# Return-annotation extraction from a ``signature`` string like ``(x: int, body: UserCreate) -> User``.
 _RETURN_ANNOT_RE = re.compile(r"->\s*([^:]+?)\s*$")
 
 # Simple annotation → OpenAPI primitive map.  Keys are stripped of
@@ -85,10 +41,7 @@ _PRIMITIVE_MAP: Dict[str, Dict[str, Any]] = {
 
 
 def _parse_route(route: str) -> Optional[Tuple[str, str]]:
-    """Split ``'POST /users/{id}'`` into ``('post', '/users/{id}')``.
-
-    Returns ``None`` when the string isn't shaped like ``METHOD PATH``.
-    """
+    """Split ``'POST /users/{id}'`` into ``('post', '/users/{id}')``."""
     if not route:
         return None
     parts = route.strip().split(None, 1)
@@ -114,12 +67,7 @@ def _path_params(path: str) -> List[str]:
 
 
 def _strip_annotation(raw: Optional[str]) -> str:
-    """Strip ``Optional[...]`` and whitespace from a type-hint string.
-
-    Returns the inner type name (or the original stripped string if
-    we don't recognise a wrapper).  Marks ``Optional[X]`` as nullable
-    separately via :func:`_is_optional`.
-    """
+    """Strip ``Optional[...]`` and whitespace from a type-hint string."""
     if raw is None:
         return ""
     text = raw.strip()
@@ -151,19 +99,7 @@ def _is_list_annotation(raw: str) -> Optional[str]:
 
 
 def _index_schema_classes(graph: Graph, scope_prefix: Optional[str]) -> Dict[str, Node]:
-    """Build ``{short_name: class_node}`` for every Pydantic class in scope.
-
-    Short name lookup is on purpose: endpoint signatures reference
-    ``UserCreate`` by its unqualified name, not its ``pkg.mod.UserCreate``
-    form, so we key by the ``Node.label`` (class name as written).
-    When two services both define a ``User`` class, the later one wins
-    in iteration order — rare, and both will be surfaced by the diff.
-
-    The scope narrows endpoints, not models: a router's response model
-    usually lives in another module of the same repo, so classes are
-    taken from the scope's repo (its first segment, or ``repo::``), and
-    on a name clash the one nearest the scope wins.
-    """
+    """Build ``{short_name: class_node}`` for every Pydantic class in scope."""
     repo = None
     if scope_prefix:
         repo = (scope_prefix.split("::", 1)[0] + "::" if "::" in scope_prefix
@@ -180,17 +116,14 @@ def _index_schema_classes(graph: Graph, scope_prefix: Optional[str]) -> Dict[str
                 >= len(os.path.commonprefix([node.id, scope_prefix]))):
             continue
         out[node.label] = node
-    # Any class with ``fields`` (its own or a scanned base's) is a schema
-    # source — ``pydantic_model`` is the strongest signal but SQLAlchemy /
-    # dataclass rows with the same shape work too.
+    # Any class with ``fields`` (its own or a scanned base's) is a schema source — ``pydantic_model`` is the.
     merged = {label: _inherited_fields(node, out) for label, node in out.items()}
     return {label: (node if merged[label] == (node.fields or []) else replace(node, fields=merged[label]))
             for label, node in out.items() if merged[label]}
 
 
 def _inherited_fields(cls: Node, classes: Dict[str, Node]) -> List[Dict[str, Any]]:
-    """``cls``'s fields after its bases': a subclass field overrides a base
-    field of the same name and keeps the base's position."""
+    """``cls``'s fields after its bases': a subclass field overrides a base field of the same name and keeps the base's."""
     fields: Dict[str, Dict[str, Any]] = {}
     seen: set = set()
 
@@ -215,13 +148,7 @@ def _schema_from_annotation(
     schemas: Dict[str, Node],
     emitted: Dict[str, Dict[str, Any]],
 ) -> Dict[str, Any]:
-    """Translate a Python type string into an OpenAPI schema fragment.
-
-    Side effect: when ``annotation`` resolves to a class in ``schemas``
-    we emit its full definition into ``emitted`` and return a
-    ``{"$ref": "#/components/schemas/<name>"}`` pointer.  The caller
-    is expected to hoist ``emitted`` into ``components.schemas``.
-    """
+    """Translate a Python type string into an OpenAPI schema fragment."""
     text = _strip_annotation(annotation)
     nullable = _is_optional(annotation)
 
@@ -283,13 +210,7 @@ def _body_param(
     schemas: Dict[str, Node],
     path_param_names: Sequence[str],
 ) -> Optional[Tuple[str, str]]:
-    """Pick the parameter that carries the request body.
-
-    Returns ``(param_name, schema_class_name)`` or ``None``.  The
-    heuristic: first non-path parameter whose annotation resolves to
-    a known Pydantic class.  Covers FastAPI's ``body: UserCreate``
-    convention; the fallback for untyped frameworks is "no body".
-    """
+    """Pick the parameter that carries the request body."""
     for pname, pmeta in (endpoint.params or {}).items():
         if pname in path_param_names:
             continue
@@ -310,8 +231,7 @@ def _return_annotation(signature: Optional[str]) -> Optional[str]:
 
 
 def _has_default(text: Optional[str]) -> bool:
-    """``= 3`` and ``Field(default=…)`` give a default; ``Field(...)`` and
-    ``Field(min_length=1)`` do not, so the field stays required."""
+    """``= 3`` and ``Field(default=…)`` give a default; ``Field(...)`` and ``Field(min_length=1)`` do not, so the field."""
     if not text:
         return False
     try:
@@ -370,11 +290,7 @@ def emit_openapi(
     title: str = "Évariste-emitted spec",
     version: str = "0.0.0",
 ) -> Dict[str, Any]:
-    """Build an OpenAPI 3.1 document from ``graph``.
-
-    ``scope`` is a Node-id prefix (typically ``'{repo}::'`` in
-    multi-repo scans).  When ``None`` we emit everything.
-    """
+    """Build an OpenAPI 3.1 document from ``graph``."""
     schemas = _index_schema_classes(graph, scope)
     emitted_schemas: Dict[str, Dict[str, Any]] = {}
     paths: Dict[str, Dict[str, Any]] = {}
@@ -385,56 +301,26 @@ def emit_openapi(
             continue
         method, path = parsed
         path_params = _path_params(path)
-
-        operation: Dict[str, Any] = {
-            "operationId": endpoint.id,
-            "summary": endpoint.label,
-        }
+        operation: Dict[str, Any] = {"operationId": endpoint.id, "summary": endpoint.label}
         if endpoint.docstring:
             operation["description"] = endpoint.docstring
-
         if path_params:
             operation["parameters"] = [
-                {
-                    "name": name,
-                    "in": "path",
-                    "required": True,
-                    "schema": {"type": "string"},
-                }
+                {"name": name, "in": "path", "required": True, "schema": {"type": "string"}}
                 for name in path_params
             ]
-
-        body = _body_param(endpoint, schemas, path_params)
-        if body is not None:
-            _pname, body_class = body
-            # Side-effect: ensure the schema is in ``emitted_schemas``.
+        if (body := _body_param(endpoint, schemas, path_params)) is not None:
+            _, body_class = body
             _schema_from_annotation(body_class, schemas, emitted_schemas)
             operation["requestBody"] = {
                 "required": True,
-                "content": {
-                    "application/json": {
-                        "schema": {"$ref": f"#/components/schemas/{body_class}"}
-                    }
-                },
+                "content": {"application/json": {"schema": {"$ref": f"#/components/schemas/{body_class}"}}},
             }
-
-        response_schema: Dict[str, Any]
-        # FastAPI serializes through ``response_model=`` over the annotation.
-        return_anno = (_route_keyword(endpoint, "response_model")
-                       or _return_annotation(endpoint.signature))
-        if return_anno:
-            response_schema = _schema_from_annotation(
-                return_anno, schemas, emitted_schemas
-            )
-        else:
-            response_schema = {}
+        return_anno = _route_keyword(endpoint, "response_model") or _return_annotation(endpoint.signature)
+        response_schema = _schema_from_annotation(return_anno, schemas, emitted_schemas) if return_anno else {}
         operation["responses"] = {
-            _status(endpoint): {
-                "description": "ok",
-                "content": {"application/json": {"schema": response_schema}},
-            }
+            _status(endpoint): {"description": "ok", "content": {"application/json": {"schema": response_schema}}}
         }
-
         paths.setdefault(path, {})[method] = operation
 
     from evariste.core.watermark import watermark_token

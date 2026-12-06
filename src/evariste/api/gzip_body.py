@@ -1,8 +1,4 @@
-"""Requests sent with ``Content-Encoding: gzip`` reach the routes unpacked.
-
-A scan upload with file text is ~10 MB of JSON and ~1 MB gzipped; the
-bridge re-uploads on every save, so it sends the small one.
-"""
+"""Requests sent with ``Content-Encoding: gzip`` reach the routes unpacked."""
 
 from __future__ import annotations
 

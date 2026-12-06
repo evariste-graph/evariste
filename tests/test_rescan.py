@@ -47,27 +47,21 @@ def tenant_project(store: Store):
     """Register a tenant, create a project with one GitHub-provider
     repo attached, and upsert an integration row with a fake token.
     Returns ``(tenant_id, project_id, repo_id)``."""
-    tenant, _raw = store.tenants.create(
-        email="rescan@example.com", display_name="t",
-    )
-    tenant_id = tenant.id
+    tenant_id = ""
     project = store.projects.create(
-        tenant_id=tenant_id,
         name="demo",
         description="rescan smoke",
     )
     repo = store.repos.create(
-        tenant_id=tenant_id,
         name="example/demo",
         provider="github",
         provider_repo_id="99",
         default_branch="main",
     )
     store.repos.attach(
-        tenant_id=tenant_id, project_id=project.id, repo_id=repo.id,
+        project_id=project.id, repo_id=repo.id,
     )
     store.integrations.upsert(
-        tenant_id=tenant_id,
         provider="github",
         access_token="ghp_faketoken",
         user_login="example",
@@ -125,7 +119,7 @@ def test_rescan_project_happy_path(
     )
 
     result = rescan_project(
-        tenant_id=tenant_id, project_id=project_id, store=store,
+        project_id=project_id, store=store,
     )
     assert result.snapshot_version is not None
     assert result.nodes > 0
@@ -136,7 +130,7 @@ def test_rescan_project_happy_path(
     assert status.nodes_added > 0
 
     # Downstream: ``load_graph`` sees the stored payload.
-    graph = store.snapshots.load_graph(tenant_id, result.snapshot_version)
+    graph = store.snapshots.load_graph(result.snapshot_version)
     assert graph is not None
     assert len(graph.nodes) == result.nodes
 
@@ -154,11 +148,11 @@ def test_rescan_skips_repo_without_provider(
     """
     tenant_id, project_id, _ = tenant_project
     legacy = store.repos.create(
-        tenant_id=tenant_id, name="hand-registered",
+        name="hand-registered",
         provider=None, default_branch="main",
     )
     store.repos.attach(
-        tenant_id=tenant_id, project_id=project_id, repo_id=legacy.id,
+        project_id=project_id, repo_id=legacy.id,
     )
 
     def _fake_clone(url: str, dest: Path, *, timeout_s: int) -> None:
@@ -169,7 +163,7 @@ def test_rescan_skips_repo_without_provider(
     )
 
     result = rescan_project(
-        tenant_id=tenant_id, project_id=project_id, store=store,
+        project_id=project_id, store=store,
     )
     skipped = [r for r in result.per_repo if r.repo_id == legacy.id]
     assert len(skipped) == 1
@@ -196,7 +190,7 @@ def test_rescan_marks_error_when_clone_fails(
     )
     tenant_id, project_id, _ = tenant_project
     result = rescan_project(
-        tenant_id=tenant_id, project_id=project_id, store=store,
+        project_id=project_id, store=store,
     )
     # ``snapshot_version=None`` → no graph was produced.
     assert result.snapshot_version is None
@@ -223,34 +217,27 @@ def test_rescan_http_endpoint_returns_per_repo_rows(
     install_error_handlers(app)
     client = TestClient(app)
 
-    reg = client.post(
-        "/user/register", json={"email": "a@b.c", "display_name": "A"},
-    )
-    assert reg.status_code == 200
-    api_key = reg.json()["api_key"]
-    tenant_id = reg.json()["tenant_id"]
+    api_key = ""
 
     # Create project + attach a provider-less repo (which the
     # rescan logic should report as skipped).
     pr = client.post(
         "/user/projects",
-        headers={"Authorization": f"Bearer {api_key}"},
         json={"name": "P"},
     )
     assert pr.status_code == 201
     pid = pr.json()["id"]
 
     repo = store.repos.create(
-        tenant_id=tenant_id, name="local-only",
+        name="local-only",
         provider=None, default_branch="main",
     )
     store.repos.attach(
-        tenant_id=tenant_id, project_id=pid, repo_id=repo.id,
+        project_id=pid, repo_id=repo.id,
     )
 
     r = client.post(
         f"/user/projects/{pid}/rescan",
-        headers={"Authorization": f"Bearer {api_key}"},
     )
     assert r.status_code == 200
     body = r.json()
@@ -283,7 +270,7 @@ def test_rescan_calls_on_progress_once_per_repo(
 
     seen: list = []
     result = rescan_project(
-        tenant_id=tenant_id, project_id=project_id, store=store,
+        project_id=project_id, store=store,
         on_progress=lambda s: seen.append(
             (s.repo_name, s.status, s.snapshot_version),
         ),
@@ -316,7 +303,7 @@ def test_rescan_progress_callback_exceptions_are_swallowed(
         raise RuntimeError("boom")
 
     result = rescan_project(
-        tenant_id=tenant_id, project_id=project_id, store=store,
+        project_id=project_id, store=store,
         on_progress=_buggy,
     )
     assert result.snapshot_version is not None
@@ -337,12 +324,12 @@ def test_rescan_incremental_writes_snapshot_per_successful_repo(
 
     # Attach a second repo + integration already covers github.
     second = store.repos.create(
-        tenant_id=tenant_id, name="example/other",
+        name="example/other",
         provider="github", provider_repo_id="100",
         default_branch="main",
     )
     store.repos.attach(
-        tenant_id=tenant_id, project_id=project_id, repo_id=second.id,
+        project_id=project_id, repo_id=second.id,
     )
 
     # Count snapshot writes by patching put_snapshot.
@@ -372,7 +359,7 @@ def test_rescan_incremental_writes_snapshot_per_successful_repo(
     )
 
     result = rescan_project(
-        tenant_id=tenant_id, project_id=project_id, store=store,
+        project_id=project_id, store=store,
     )
     # TWO snapshot writes — one per successful repo.
     assert len(writes) == 2
@@ -395,12 +382,12 @@ def test_rescan_mid_failure_leaves_partial_snapshot(
     tenant_id, project_id, _ = tenant_project
 
     second = store.repos.create(
-        tenant_id=tenant_id, name="example/broken",
+        name="example/broken",
         provider="github", provider_repo_id="101",
         default_branch="main",
     )
     store.repos.attach(
-        tenant_id=tenant_id, project_id=project_id, repo_id=second.id,
+        project_id=project_id, repo_id=second.id,
     )
 
     counter = {"n": 0}
@@ -419,7 +406,7 @@ def test_rescan_mid_failure_leaves_partial_snapshot(
     )
 
     result = rescan_project(
-        tenant_id=tenant_id, project_id=project_id, store=store,
+        project_id=project_id, store=store,
     )
     # Order of iteration is up to list_project_repos (alphabetical
     # today, could change) — assert on the shape, not the pairing.
@@ -428,7 +415,7 @@ def test_rescan_mid_failure_leaves_partial_snapshot(
     # The one successful repo's incremental snapshot survives
     # regardless of iteration order.
     assert result.snapshot_version is not None
-    graph = store.snapshots.load_graph(tenant_id, result.snapshot_version)
+    graph = store.snapshots.load_graph(result.snapshot_version)
     assert graph is not None
     assert len(graph.nodes) > 0
 
@@ -444,12 +431,12 @@ def test_rescan_incremental_disabled_writes_once(
     tenant_id, project_id, _ = tenant_project
 
     second = store.repos.create(
-        tenant_id=tenant_id, name="example/other",
+        name="example/other",
         provider="github", provider_repo_id="102",
         default_branch="main",
     )
     store.repos.attach(
-        tenant_id=tenant_id, project_id=project_id, repo_id=second.id,
+        project_id=project_id, repo_id=second.id,
     )
 
     original_put = store.snapshots.put
@@ -467,7 +454,7 @@ def test_rescan_incremental_disabled_writes_once(
     )
 
     result = rescan_project(
-        tenant_id=tenant_id, project_id=project_id, store=store,
+        project_id=project_id, store=store,
         incremental_snapshots=False,
     )
     # One atomic write only.

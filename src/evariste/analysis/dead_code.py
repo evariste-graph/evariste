@@ -1,18 +1,4 @@
-"""Functions nothing reaches: no call, no reference, no framework entry.
-
-A function is live when something calls it (``call``), uses it as a value
-(``refs``: callbacks, registries, ``Depends(x)``, module-level code), or
-something outside the graph runs it:
-
-* test code — the test runner calls it;
-* ``__dunder__`` methods — the language calls them;
-* decorated functions, except plain wrappers — the decorator registers
-  or exposes them (routes, fixtures, ``@property``, validators);
-* methods that override a base — the base's callers dispatch to them,
-  including bases from libraries (``ast.NodeVisitor.visit_*``).
-
-Nested functions belong to their parent and are never reported.
-"""
+"""Functions nothing reaches: no call, no reference, no framework entry."""
 from __future__ import annotations
 
 from typing import Dict, List, Optional
@@ -30,8 +16,7 @@ def _decorator_name(text: str) -> str:
 
 
 def _overrides(graph: Graph, method: Node, classes: Dict[str, List[Node]], seen: set) -> bool:
-    """True if ``method``'s class has a base that defines (or, for a library
-    base, may define) a method of the same name."""
+    """True if ``method``'s class has a base that defines (or, for a library base, may define) a method of the same name."""
     cls = graph.nodes.get(method.parent or "")
     if cls is None or cls.kind != "class" or cls.id in seen:
         return False
@@ -64,8 +49,7 @@ def _entry_point(graph: Graph, n: Node, classes: Dict[str, List[Node]]) -> Optio
 
 
 def dead_functions(graph: Graph) -> List[Node]:
-    """Top-level functions and methods with no caller, no reference and no
-    framework entry, sorted by id."""
+    """Top-level functions and methods with no caller, no reference and no framework entry, sorted by id."""
     reached = {e.target for e in graph.edges if e.kind in ("call", "refs")}
     classes: Dict[str, List[Node]] = {}
     for c in graph.nodes.values():

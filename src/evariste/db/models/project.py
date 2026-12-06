@@ -3,45 +3,36 @@ from __future__ import annotations
 
 from typing import Optional
 
-from sqlalchemy import ForeignKey, String, Text, UniqueConstraint
+from sqlalchemy import ForeignKey, String, Text
 from sqlalchemy.orm import Mapped, mapped_column
 
 from evariste.db.base import Base, created_at, prefixed_id, timestamp
 
 
 class Project(Base):
-    """A user-facing group of repos; its graph is the union of their scans."""
+    """A workspace group of repos; its graph is the union of their scans."""
 
     __tablename__ = "projects"
-    __table_args__ = (UniqueConstraint("tenant_id", "name"),)
 
     id: Mapped[str] = mapped_column(String(32), primary_key=True,
                                     default=lambda: prefixed_id("prj"))
-    tenant_id: Mapped[str] = mapped_column(
-        ForeignKey("tenants.id", ondelete="CASCADE"), index=True)
-    name: Mapped[str] = mapped_column(String(120))
+    name: Mapped[str] = mapped_column(String(120), unique=True)
     description: Mapped[Optional[str]] = mapped_column(String(4000))
-    # ``"example"`` for the built-in self-scan; ``None`` for the user's own.
     kind: Mapped[Optional[str]] = mapped_column(String(16))
-    # Permanent public Live URL: ``/p/{preview_hash}/``. Unlisted capability
-    # token — minted once, never rotated (so shared links stay valid).
     preview_hash: Mapped[Optional[str]] = mapped_column(String(32), unique=True, index=True)
     created_at: Mapped[int] = created_at()
     updated_at: Mapped[Optional[int]] = timestamp()
 
 
 class Repo(Base):
-    """A repository a tenant scans; optionally attached to one project."""
+    """A repository scanned in the workspace; optionally attached to one project."""
 
     __tablename__ = "repos"
 
     id: Mapped[str] = mapped_column(String(32), primary_key=True,
                                     default=lambda: prefixed_id("repo"))
-    tenant_id: Mapped[str] = mapped_column(
-        ForeignKey("tenants.id", ondelete="CASCADE"), index=True)
     project_id: Mapped[Optional[str]] = mapped_column(
         ForeignKey("projects.id", ondelete="SET NULL"), index=True)
-    owner_user_id: Mapped[Optional[str]] = mapped_column(String(32))
     name: Mapped[str] = mapped_column(String(200))
     provider: Mapped[Optional[str]] = mapped_column(String(32))
     provider_repo_id: Mapped[Optional[str]] = mapped_column(String(200))
@@ -52,16 +43,13 @@ class Repo(Base):
 
 
 class Integration(Base):
-    """One OAuth connection (GitHub) per tenant and provider."""
+    """One VCS connection per provider."""
 
     __tablename__ = "integrations"
-    __table_args__ = (UniqueConstraint("tenant_id", "provider"),)
 
     id: Mapped[str] = mapped_column(String(32), primary_key=True,
                                     default=lambda: prefixed_id("ig"))
-    tenant_id: Mapped[str] = mapped_column(
-        ForeignKey("tenants.id", ondelete="CASCADE"), index=True)
-    provider: Mapped[str] = mapped_column(String(32))
+    provider: Mapped[str] = mapped_column(String(32), unique=True)
     user_login: Mapped[Optional[str]] = mapped_column(String(200))
     scopes: Mapped[Optional[str]] = mapped_column(String(1000))
     access_token: Mapped[str] = mapped_column(Text)

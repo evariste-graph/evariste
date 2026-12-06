@@ -1,17 +1,4 @@
-"""The database a project's previews run against.
-
-Two modes, stored per project:
-
-* ``generated`` (default): a SQLite file built from the scanned ORM
-  models with filler rows (:mod:`evariste.analysis.testdb`). Rebuilt after every
-  rescan, so it follows the schema.
-* ``custom``: the team's own test database, entered as environment
-  variables in the dashboard and sealed at rest
-  (:mod:`.secrets_box`).
-
-Either way a preview gets only these variables on top of a minimal
-environment: never this server's secrets, never its database.
-"""
+"""The database a project's previews run against."""
 from __future__ import annotations
 
 import logging
@@ -32,24 +19,24 @@ _ENV_NAME = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,127}$")
 _MAX_VARS = 80
 
 
-def db_path(tenant_id: str, project_id: str) -> Path:
-    return project_dir(tenant_id, project_id) / ".evariste-testdb" / "test.sqlite"
+def db_path(project_id: str) -> Path:
+    return project_dir(project_id) / ".evariste-testdb" / "test.sqlite"
 
 
-def generate(store: Any, tenant_id: str, project_id: str, graph: Graph) -> Dict[str, Any]:
+def generate(store: Any, project_id: str, graph: Graph) -> Dict[str, Any]:
     """Build the SQLite copy and remember what is in it."""
-    path = db_path(tenant_id, project_id)
+    path = db_path(project_id)
     built = testdb.build_sqlite(graph, path)
     summary = {**built, "engine": "SQLite", "url": testdb.database_url(graph, path)}
-    store.test_db.put(tenant_id, project_id, summary=summary)
+    store.test_db.put(project_id, summary=summary)
     return summary
 
 
-def refresh_after_scan(store: Any, tenant_id: str, project_id: str, graph: Graph) -> None:
+def refresh_after_scan(store: Any, project_id: str, graph: Graph) -> None:
     """Rebuild the generated database; a failure never fails the scan."""
     try:
-        if store.test_db.get(tenant_id, project_id).mode == "generated":
-            generate(store, tenant_id, project_id, graph)
+        if store.test_db.get(project_id).mode == "generated":
+            generate(store, project_id, graph)
     except Exception:
         log.exception("test database build failed for %s", project_id)
 
@@ -75,8 +62,8 @@ def check_custom(env: Dict[str, str]) -> Dict[str, str]:
     return clean
 
 
-def save_custom(store: Any, tenant_id: str, project_id: str, env: Dict[str, str]) -> None:
-    store.test_db.put(tenant_id, project_id, mode="custom", env_sealed=seal(check_custom(env)))
+def save_custom(store: Any, project_id: str, env: Dict[str, str]) -> None:
+    store.test_db.put(project_id, mode="custom", env_sealed=seal(check_custom(env)))
 
 
 def masked(env: Dict[str, str]) -> Dict[str, str]:
@@ -104,8 +91,8 @@ def masked(env: Dict[str, str]) -> Dict[str, str]:
     return out
 
 
-def custom_env(store: Any, tenant_id: str, project_id: str) -> Dict[str, str]:
-    row = store.test_db.get(tenant_id, project_id)
+def custom_env(store: Any, project_id: str) -> Dict[str, str]:
+    row = store.test_db.get(project_id)
     return unseal(row.env_sealed) if row.env_sealed else {}
 
 
@@ -120,14 +107,13 @@ def with_dotnet_aliases(env: Dict[str, str]) -> Dict[str, str]:
     return out
 
 
-def preview_env(store: Any, tenant_id: str, project_id: str) -> Optional[Dict[str, str]]:
-    """Variables for the apps under preview, or ``None`` when there is
-    no test database yet (the preview then runs without one)."""
-    row = store.test_db.get(tenant_id, project_id)
+def preview_env(store: Any, project_id: str) -> Optional[Dict[str, str]]:
+    """Variables for the apps under preview, or ``None`` when there is no test database yet."""
+    row = store.test_db.get(project_id)
     if row.mode == "custom":
-        env = custom_env(store, tenant_id, project_id)
+        env = custom_env(store, project_id)
         return with_dotnet_aliases({**env, "EVARISTE_TEST_DB": "1"}) if env else None
     url = row.summary.get("url")
-    if url and db_path(tenant_id, project_id).is_file():
+    if url and db_path(project_id).is_file():
         return with_dotnet_aliases(testdb.preview_env(url))
     return None

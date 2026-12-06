@@ -1,34 +1,4 @@
-"""
-Single-file static audit.
-
-The premise: someone hands you a script (a research notebook export, a
-backtest engine, a cron job script).  You want a *one-shot* assessment
-that combines:
-
-* Évariste's call-graph view (what calls what),
-* a code-smell scan (mutable globals, lazy caches, magic constants,
-  pandas chained indexing, missing error handling, hidden I/O),
-* a verdict with a specific list of receipts so the agent can cite
-  line numbers, not adjectives.
-
-Wired into the CLI as :command:`evariste audit FILE`.  Also importable
-so an MCP tool / dashboard panel can call it directly without going
-through argparse.
-
-Design notes
-------------
-* The graph build re-uses :func:`evariste.scanner.engine.scan` so the audit
-  shares language detection, visitor logic, and resolve-pending
-  semantics with every other tool — no parallel parser to maintain.
-* Code-smell detection is regex-driven on the source text.  We do
-  *not* re-walk the AST: the smells we flag (literal magic numbers,
-  bare ``return 0.30``, ``inplace=True``, chained ``.iloc[0]['x']``
-  indexing, etc.) are easier to grep than to AST-match, and the
-  regex hits land on specific line numbers we can cite.
-* Output is split into a small dataclass tree so the same data can
-  feed three renderers: stdout (tabular text), markdown
-  (``audit.md``), and a dict for JSON/MCP responses.
-"""
+"""Single-file static audit."""
 from __future__ import annotations
 
 import re
@@ -40,22 +10,12 @@ from typing import Any, Dict, List, Tuple
 from evariste.scanner import engine as static
 
 
-# --------------------------------------------------------------------------- #
-# Report data classes                                                         #
-# --------------------------------------------------------------------------- #
+# Report data classes
 
 
 @dataclass
 class FunctionFact:
-    """One row in the per-function table.
-
-    ``size`` is in source lines (``end_line - line + 1``).  ``fan_in``
-    / ``fan_out`` are call-edge degrees.  ``complexity`` is a weighted
-    proxy: ``fan_out + size / 5`` — large bodies and high fan-out are
-    both signals of "this function does too many things".  Not a real
-    cyclomatic-complexity calculation; we don't need one for the
-    verdict and skipping it keeps audit costs down for big repos.
-    """
+    """One row in the per-function table."""
     qname: str
     size: int
     fan_in: int
@@ -66,13 +26,7 @@ class FunctionFact:
 
 @dataclass
 class Smell:
-    """One code-smell finding pointing at a specific line range.
-
-    ``code`` is a short stable identifier (``mutable-global``,
-    ``magic-default``, ``chained-iloc``) — used by the renderers to
-    group smells and by tests to assert on detection without depending
-    on the exact human-readable message.
-    """
+    """One code-smell finding pointing at a specific line range."""
     code: str
     severity: str               # "info" | "warn" | "high"
     message: str
@@ -151,12 +105,7 @@ class AuditReport:
         }
 
 
-# --------------------------------------------------------------------------- #
-# Smell detectors                                                             #
-# --------------------------------------------------------------------------- #
-# Each detector scans the source text once and yields :class:`Smell`s.
-# Keeping them as small named functions makes adding/removing a check
-# a one-line change and lets tests target each detector directly.
+# Smell detectors
 
 
 _PY_GLOBAL_KW = re.compile(r"^\s*global\s+\w", re.MULTILINE)
@@ -168,11 +117,7 @@ _PY_RAISE     = re.compile(r"^\s*raise\b", re.MULTILINE)
 _PY_ASSERT    = re.compile(r"^\s*assert\b", re.MULTILINE)
 _PY_IMPORT    = re.compile(r"^\s*(?:import|from)\s+\S", re.MULTILINE)
 
-# Top-level assignments that aren't def/class/import/from.  Heuristic:
-# a line whose first character is a letter, that contains ``= `` and
-# *doesn't* start with ``def``/``class``/``import``/``from``/``@``.
-# Misses dataclass field assignments inside class bodies (which is
-# what we want — they're fields, not module-level state).
+# Top-level assignments that aren't def/class/import/from.
 _TOP_LEVEL_ASSIGN = re.compile(
     r"^([A-Za-z_][A-Za-z0-9_]*)\s*(?::\s*[^=]+)?\s*=\s",
     re.MULTILINE,
@@ -192,9 +137,7 @@ _MAGIC_RETURN = re.compile(
     re.MULTILINE,
 )
 
-# I/O on import (anything not inside a def/class).  We approximate by
-# scanning the file in two passes: top-level ``open(``, ``read_*``,
-# ``requests.``, etc., that appears at column 0 indentation.
+# I/O on import (anything not inside a def/class).
 _TOP_LEVEL_IO = re.compile(
     r"^(?:[A-Za-z_][A-Za-z0-9_]*\s*=\s*)?"
     r"(?:open|requests\.|httpx\.|urlopen|subprocess\.|"
@@ -203,12 +146,7 @@ _TOP_LEVEL_IO = re.compile(
 )
 
 
-# --------------------------------------------------------------------------- #
-# TSX / JS / JSX regexes + detectors                                          #
-# --------------------------------------------------------------------------- #
-# Design posture mirrors the Python detectors above: regex-driven for
-# speed, each pattern scoped to a specific receipt we want to show the
-# user. We prefer missing a true positive over flagging a false one.
+# TSX / JS / JSX regexes + detectors
 
 # Imports. Covers ``import ... from "x"``, ``import "x"``, and
 # ``const x = require("y")`` CommonJS form.
@@ -217,9 +155,7 @@ _TS_IMPORT = re.compile(
     re.MULTILINE,
 )
 
-# ``console.log/.warn/.error/.info/.debug`` as a stand-in for Python's
-# ``print``. Doesn't match ``console.assert`` on purpose (that's
-# assertion-shaped, not log-shaped).
+# ``console.log/.warn/.error/.info/.debug`` as a stand-in for Python's ``print``.
 _TS_CONSOLE = re.compile(r"\bconsole\s*\.\s*(?:log|warn|error|info|debug|trace)\s*\(")
 
 # Explicit logger calls (loglevel, pino, winston shapes).
@@ -252,21 +188,7 @@ _TS_NEW_FUNCTION = re.compile(r"\bnew\s+Function\s*\(")
 # we can produce one smell per occurrence (receipts).
 _TS_CONSOLE_LOG_ONLY = re.compile(r"\bconsole\s*\.\s*log\s*\(")
 
-# ``useEffect`` without-deps detection is deliberately NOT regex-
-# driven in this module. The original pattern lived here and
-# produced 5 false positives on real multi-line effects where
-# ``localStorage.setItem(k, v);`` inside the callback made the
-# non-greedy quantifier terminate at the inner semicolon,
-# matching an effect that actually HAD a dep array.
-#
-# The AST-based detector in :func:`evariste.scanner.languages.typescript.find_hook_issues` is the
-# right place for this check — it covers useEffect / useMemo /
-# useCallback / useImperativeHandle / useLayoutEffect /
-# useInsertionEffect in one pass and gets the dep array identifier
-# scoping right (the regex here couldn't tell ``[]`` from ``[x]``
-# from ``[x, y]``). The audit's text-regex pass stays for signals
-# that are legitimately grep-shaped (``: any``, ``@ts-ignore``,
-# ``dangerouslySetInnerHTML``, ``eval``) — hooks aren't.
+# ``useEffect`` without-deps detection is deliberately NOT regex driven in this module.
 
 # ``document.getElementById`` / ``.querySelector`` inside a component
 # body — React has ``ref`` for this; direct DOM access is a smell.
@@ -274,9 +196,7 @@ _TS_DOM_ACCESS = re.compile(
     r"\bdocument\s*\.\s*(?:getElementById|querySelector|querySelectorAll)\s*\("
 )
 
-# Non-null assertion overuse: ``foo!.bar`` or ``foo!``. We count
-# occurrences; the detector only emits a Smell when the count is
-# above a threshold (10) rather than flagging every single site.
+# Non-null assertion overuse: ``foo!.bar`` or ``foo!``.
 _TS_BANG = re.compile(r"[a-zA-Z0-9_\)\]]\!(?:\.|;|\)|,|\s|\[)")
 
 # Nested ternaries: ``a ? b : c ? d : e`` — detected by two ``?`` and
@@ -295,56 +215,30 @@ _TS_TOP_LET = re.compile(r"^let\s+[A-Za-z_]\w*\s*=", re.MULTILINE)
 
 
 def _count_module_globals_tsx(src: str) -> int:
-    """Approximate 'module-level mutable state' for TSX files.
-
-    Counts ``let`` and ``var`` declarations that appear at column 0.
-    ``const`` is intentionally excluded — module-level constants are
-    the healthy default; ``let`` / ``var`` are the shared-state smell.
-    """
+    """Approximate 'module-level mutable state' for TSX files."""
     return len(_TS_TOP_LET.findall(src)) + len(_TS_TOP_VAR.findall(src))
 
 
-def _count_tsx_comment_lines(lines: List[str], src: str) -> int:
-    """Count lines dominated by ``//`` and lines inside ``/* ... */``.
-
-    Not a lexer — we just approximate so the ``lines_code`` ratio in
-    the audit matches reader intuition. Blank lines inside a block
-    comment are intentionally counted as comment lines.
-    """
-    n = sum(1 for l in lines if l.lstrip().startswith("//"))
+def _count_tsx_comment_lines(lines: List[str]) -> int:
+    """Count ``//`` and ``/* ... */`` comment lines in a single pass."""
+    n = 0
     in_block = False
     for ln in lines:
         s = ln.strip()
-        if not in_block:
-            if "/*" in s:
-                in_block = True
-                n += 1
-                if "*/" in s[s.index("/*") + 2:]:
-                    in_block = False
-        else:
+        if in_block:
             n += 1
             if "*/" in s:
                 in_block = False
+        elif s.startswith("//"):
+            n += 1
+        elif "/*" in s:
+            n += 1
+            in_block = "*/" not in s[s.index("/*") + 2:]
     return n
 
 
 def _detect_smells_tsx(src: str) -> List[Smell]:
-    """Run every TSX smell detector against the source text.
-
-    Follows the exact same shape as :func:`_detect_smells_python`:
-    each hit becomes a :class:`Smell` with a stable ``code`` and a
-    one-line snippet so the renderer can quote receipts. Severity
-    rules of thumb used here:
-
-    * ``high``  — footguns that are almost certainly bugs or XSS
-      surfaces (``eval``, ``new Function``, ``dangerouslySetInnerHTML``,
-      ``@ts-ignore``).
-    * ``warn``  — anti-patterns that compile but hurt (``: any``,
-      ``useEffect`` without a dep array, DOM access outside refs,
-      module-level mutable state).
-    * ``info``  — stylistic cleanup (``console.log`` leftovers,
-      nested ternaries, non-null-assertion overuse).
-    """
+    """Run every TSX smell detector against the source text."""
     smells: List[Smell] = []
 
     def _line_of(idx: int) -> int:
@@ -415,9 +309,7 @@ def _detect_smells_tsx(src: str) -> List[Smell]:
             snippet=_snippet(m.start()),
         ))
 
-    # ``useEffect`` without-deps detection moved out — see the
-    # comment on the removed regex above. Callers that want this
-    # check should hit the AST-based ``react_hooks`` MCP tool.
+    # ``useEffect`` without-deps detection moved out — see the comment on the removed regex above.
 
     # Direct DOM access.
     for m in _TS_DOM_ACCESS.finditer(src):
@@ -480,15 +372,7 @@ def _detect_smells_tsx(src: str) -> List[Smell]:
 
 
 def _detect_smells_python(src: str) -> List[Smell]:
-    """Run every Python smell detector against the source text.
-
-    Each detector receives the full source so multi-line patterns and
-    line-number recovery work naturally.  Severity scale is small on
-    purpose: ``info`` flags an opportunity for cleanup, ``warn`` flags
-    a real risk, ``high`` flags something that is almost certainly a
-    bug or a footgun (silently-swallowed errors, mutable global state
-    that breaks parallel runs).
-    """
+    """Run every Python smell detector against the source text."""
     smells: List[Smell] = []
 
     def _line_of(idx: int) -> int:
@@ -571,20 +455,11 @@ def _detect_smells_python(src: str) -> List[Smell]:
     return smells
 
 
-# --------------------------------------------------------------------------- #
-# Counters / statistics                                                       #
-# --------------------------------------------------------------------------- #
+# Counters / statistics
 
 
 def _count_module_globals(src: str) -> int:
-    """Count top-level assignments that aren't imports / dataclass-field
-    declarations / dunder constants.
-
-    Heuristic: regex on column-0 ``IDENT [: type] = …`` lines, then
-    subtract obvious dunders (``__all__``, ``__version__``).
-    Conservative — false negatives are fine; we want a *floor* the
-    user can audit, not an upper bound.
-    """
+    """Count top-level assignments that aren't imports / dataclass-field declarations / dunder constants."""
     hits = list(_TOP_LEVEL_ASSIGN.finditer(src))
     return sum(
         1 for m in hits
@@ -593,15 +468,7 @@ def _count_module_globals(src: str) -> int:
 
 
 def _detect_lazy_cache_globals(src: str, smells: List[Smell]) -> None:
-    """Pattern: ``_FOO = None`` at module level + ``def x(): global _FOO``
-    inside a function. This is the classic "lazy cache that never
-    invalidates" — a hidden side-channel that breaks repeat-runs.
-
-    We attach this as a separate smell from generic ``mutable-global``
-    because the *failure mode* is different: lazy caches silently
-    serve stale data when the input changes; bare globals usually
-    just race.
-    """
+    """Pattern: ``_FOO = None`` at module level + ``def x(): global _FOO`` inside a function."""
     # Module-level ``_NAME = None``.
     cache_names = set(re.findall(
         r"^(_[A-Z][A-Za-z0-9_]*)\s*(?::\s*[^=]+)?\s*=\s*None\s*$",
@@ -624,20 +491,11 @@ def _detect_lazy_cache_globals(src: str, smells: List[Smell]) -> None:
         ))
 
 
-# --------------------------------------------------------------------------- #
-# Public entry points                                                         #
-# --------------------------------------------------------------------------- #
+# Public entry points
 
 
 def audit_file(path: Path) -> AuditReport:
-    """Build an :class:`AuditReport` for a single source file.
-
-    Currently optimised for Python; falls back to a degraded report
-    (no smells, no try/except counts) for JS/TS/Java because the
-    smell detectors are Python-specific.  The graph metrics still work
-    for every language Évariste's static module supports — that's
-    where most of the value lives anyway.
-    """
+    """Build an :class:`AuditReport` for a single source file."""
     path = Path(path).resolve()
     src = path.read_text(encoding="utf-8", errors="replace")
     src_lines = src.splitlines()
@@ -692,12 +550,7 @@ def audit_file(path: Path) -> AuditReport:
     lines_comment = sum(1 for l in src_lines if l.strip().startswith("#"))
     lines_code = lines_total - lines_blank - lines_comment
 
-    # Per-language counts + smells. We dispatch on suffix so the same
-    # ``AuditReport`` shape covers Python, TSX/TS/JSX/JS and (as a
-    # degraded fallback) any other language Évariste's static module
-    # can walk. The scorer below is language-agnostic — it reads
-    # structural counts (function size, dust ratio, docstring_pct)
-    # that every analyzer populates.
+    # Per-language counts + smells.
     suffix = path.suffix.lower()
     is_py = suffix == ".py"
     is_tsx = suffix in {".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs"}
@@ -721,13 +574,9 @@ def audit_file(path: Path) -> AuditReport:
         n_try = len(_TS_TRY.findall(src))
         n_except = len(_TS_CATCH.findall(src))
         n_raise = len(_TS_THROW.findall(src))
-        # ``assert`` has no direct JS counterpart (``console.assert`` is
-        # the closest thing). Leave at 0 so the scorer's assert-heavy
-        # rules don't fire against TSX files.
+        # ``assert`` has no direct JS counterpart (``console.assert`` is the closest thing).
         n_assert = 0
-        # ``global`` keyword also doesn't map cleanly to JS — ``var``
-        # at module scope is the equivalent footgun; we fold it into
-        # the TSX smell detector instead of this count.
+        # ``global`` keyword also doesn't map cleanly to JS — ``var`` at module scope is the equivalent footgun; we.
         n_global_kw = 0
         smells = _detect_smells_tsx(src)
     else:
@@ -736,12 +585,9 @@ def audit_file(path: Path) -> AuditReport:
         n_global_kw = 0
         smells = []
 
-    # Comment lines: for TSX, use ``//`` as the leading-comment
-    # marker instead of ``#``. Block comments span multiple lines so
-    # we approximate by also counting lines inside ``/* ... */``
-    # spans. Cheap enough for an audit; precise enough for ratios.
+    # Comment lines: for TSX, use ``//`` as the leading-comment marker instead of ``#``.
     if is_tsx:
-        lines_comment = _count_tsx_comment_lines(src_lines, src)
+        lines_comment = _count_tsx_comment_lines(src_lines)
         lines_code = lines_total - lines_blank - lines_comment
 
     report = AuditReport(
@@ -767,13 +613,7 @@ def audit_file(path: Path) -> AuditReport:
 
 
 def _score(r: AuditReport) -> None:
-    """Mutate the report in place to set ``score`` / ``grade`` / ``flags``.
-
-    The scoring is heuristic and deliberately readable — every rule
-    deducts a fixed amount and adds a one-line flag string the user
-    can show to whoever wrote the code.  We're not pretending it's a
-    formal metric; it's a triage hint.
-    """
+    """Mutate the report in place to set ``score`` / ``grade`` / ``flags``."""
     s = 100
     flags: List[str] = []
 
@@ -822,14 +662,11 @@ def _score(r: AuditReport) -> None:
     r.flags = flags
 
 
-# --------------------------------------------------------------------------- #
-# Renderers                                                                   #
-# --------------------------------------------------------------------------- #
+# Renderers
 
 
 def render_text(r: AuditReport) -> str:
-    """Console-friendly verdict.  No ANSI colours — keeps it pipeable
-    into ``less``/``grep`` cleanly and works in CI logs."""
+    """Console-friendly verdict."""
     out: List[str] = []
     bar = "=" * 78
     out.append(bar)
@@ -909,8 +746,7 @@ def render_text(r: AuditReport) -> str:
 
 
 def render_markdown(r: AuditReport) -> str:
-    """Markdown report suitable for committing into a repo or pasting
-    into a code-review thread."""
+    """Markdown report suitable for committing into a repo or pasting into a code-review thread."""
     out: List[str] = []
     out.append(f"# Évariste audit — `{Path(r.path).name}`\n")
     out.append(f"- **File**: `{r.path}`")
@@ -983,20 +819,11 @@ def render_markdown(r: AuditReport) -> str:
     return "\n".join(out)
 
 
-# --------------------------------------------------------------------------- #
-# Graph rendering — SVG + PNG + DOT                                           #
-# --------------------------------------------------------------------------- #
+# Graph rendering — SVG + PNG + DOT
 
 
 def render_graph(path: Path, out_dir: Path) -> Dict[str, Path]:
-    """Render the call graph for ``path`` to SVG, PNG, and DOT in
-    ``out_dir``.  Returns a dict of ``{ext: path}`` for the files
-    actually written.
-
-    ``matplotlib`` and ``networkx`` are imported lazily here so a
-    user who only wants the textual report doesn't pay for the
-    plotting stack.
-    """
+    """Render the call graph for ``path`` to SVG, PNG, and DOT in ``out_dir``."""
     out_dir.mkdir(parents=True, exist_ok=True)
     g = static.Graph()
     static.scan(str(path), graph=g, module=path.stem, external=False)
@@ -1023,10 +850,7 @@ def render_graph(path: Path, out_dir: Path) -> Dict[str, Path]:
 
 
 def _render_dot(g: static.Graph, prefix: str) -> str:
-    """Build a graphviz ``.dot`` representation that uses the same
-    colour palette as the matplotlib renderer, so a downstream
-    ``dot -Tpng …`` produces a visually consistent picture.
-    """
+    """Build a graphviz ``.dot`` representation that uses the same colour palette as the matplotlib renderer, so a."""
     lines = [f"// Évariste call graph — {prefix}", "digraph audit {",
              "  rankdir=LR;",
              '  bgcolor="#0e1116";',
@@ -1056,13 +880,7 @@ def _render_dot(g: static.Graph, prefix: str) -> str:
 
 def _render_matplotlib(g: static.Graph, prefix: str, base: Path,
                        plt, nx) -> Dict[str, Path]:
-    """Build a spring-layout matplotlib figure and write SVG + PNG.
-
-    Node size scales with fan-in (most-called nodes are biggest);
-    colour encodes kind.  Labels are drawn only for "interesting"
-    nodes (fan_in ≥ 1 or fan_out ≥ 3) so a 200-node graph stays
-    readable.
-    """
+    """Build a spring-layout matplotlib figure and write SVG + PNG."""
     G = nx.DiGraph()
     fan_in: Dict[str, int] = {}
     fan_out: Dict[str, int] = {}

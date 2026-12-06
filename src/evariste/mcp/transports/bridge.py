@@ -1,9 +1,4 @@
-"""Local stdio ↔ cloud WebSocket bridge, with reconnect and local source tools.
-
-Editors launch MCP servers as a stdio command. ``evariste mcp --connect
-ws://…`` looks like one to the editor but forwards every frame to the
-hosted gateway, so one server backs many editor sessions.
-"""
+"""Local stdio ↔ cloud WebSocket bridge, with reconnect and local source tools."""
 
 from __future__ import annotations
 
@@ -35,14 +30,7 @@ _BACKOFF_CAP = 30.0  # a night-long outage logs ~10 lines an hour, not 700
 
 
 def is_permanent_close(exc: BaseException) -> bool:
-    """``True`` if ``exc`` is an error retrying cannot fix.
-
-    After the handshake, the gateway names it in the close reason
-    (:data:`PERMANENT_CLOSE_REASONS`). Before it, a rejected upgrade raises
-    ``InvalidStatus`` (``websockets`` >= 12, ``exc.response.status_code``)
-    or ``InvalidStatusCode`` (older, ``exc.status_code``): a 4xx is
-    deterministic, a 5xx is a gateway restart worth waiting for.
-    """
+    """``True`` if ``exc`` is an error retrying cannot fix."""
     reason = getattr(exc, "reason", None)
     if reason and str(reason) in PERMANENT_CLOSE_REASONS:
         return True
@@ -67,15 +55,11 @@ _RESCAN_TOOL: Dict[str, Any] = {
 }
 
 
-# Tools whose answer is file text. The gateway keeps no source for a
-# local workspace, so the bridge answers these from the graph it just
-# scanned, where every node's file is on this disk.
+# Tools whose answer is file text.
 _LOCAL_SOURCE_TOOLS = frozenset({"excerpt", "trace", "pinpoint"})
 ACTIVITY_NOTE = "notifications/evariste/activity"
 
-# ``annotate`` is the one tool only the gateway can complete: it writes to
-# the account's store. Called while the gateway is unreachable, the bridge
-# checks it against the local graph, holds it, and sends it on reconnect.
+# ``annotate`` is the one tool only the gateway can complete: it writes to the account's store.
 _NOTE_TOOL = "annotate"
 _NOTE_ID_PREFIX = "evariste-note-"
 _NOTE_HELD = ("Gateway unreachable: the note is not saved yet. This session "
@@ -165,16 +149,7 @@ async def _cancel(*tasks: Optional[asyncio.Task]) -> None:
 
 
 class _Bridge:
-    """One editor session: stdin frames to the gateway, its frames to stdout.
-
-    Frames read during an outage wait in ``stdin_q`` (one reader thread for
-    the whole session; cancelling a blocked ``readline`` is not portable).
-    Each new connection first replays the editor's ``initialize`` and every
-    request still unanswered, so a drop is invisible to the editor. Replay
-    is safe: the tools only read, except ``annotate``, which writes the same
-    row again. An ``annotate`` made during an outage is held in ``notes``
-    and sent by each new connection until the gateway answers it.
-    """
+    """One editor session: stdin frames to the gateway, its frames to stdout."""
 
     def __init__(self, url: str, auth_token: Optional[str], open_timeout: float,
                  live: Any) -> None:
@@ -225,8 +200,7 @@ class _Bridge:
                 pass
 
     async def answer_while_offline(self) -> None:
-        """When a deploy restarts the gateway, serve queued frames from the local graph
-        so Cursor never times out or drops the MCP connection."""
+        """When a deploy restarts the gateway, serve queued frames from the local graph so Cursor never times out or drops the."""
         graph = getattr(self.live, "graph", None) if self.live is not None else None
         if graph is None:
             return
@@ -393,8 +367,7 @@ class _Bridge:
             self.pending.pop(msg["id"], None)
 
     def intercept(self, line: str) -> bool:
-        """Answer ``rescan`` and source-bearing tools here; note ``tools/list``
-        ids. True when the frame must not reach the gateway."""
+        """Answer ``rescan`` and source-bearing tools here; note ``tools/list`` ids."""
         if self.live is None or '"tools/' not in line:
             return False
         msg = _json_object(line)
@@ -428,9 +401,7 @@ class _Bridge:
         return True
 
     def rewrite(self, text: str) -> Optional[str]:
-        """The gateway frame to give the editor, or None to drop it: adds
-        ``rescan`` to tool lists, drops the second ``initialize`` reply a
-        replay produces, and refuses another workspace's graph."""
+        """The gateway frame to give the editor, or None to drop it: adds ``rescan`` to tool lists, drops the second."""
         if self.init_id is None and self.live is None:
             return text
         msg = _json_object(text)
@@ -467,8 +438,7 @@ class _Bridge:
     # ---- live graph --------------------------------------------------------- #
 
     async def apply_refresh(self, info: Dict[str, Any]) -> None:
-        """Re-pin to the new version and reconnect so this session reads it
-        (the gateway may not push the swap)."""
+        """Re-pin to the new version and reconnect so this session reads it (the gateway may not push the swap)."""
         if info.get("changed"):
             self.url = self.live.pinned_url()
             await self.drop_connection()
@@ -493,7 +463,7 @@ class _Bridge:
         note = is_note_call(msg)
         # A note is only checked here (node id, label, size); the writer does
         # nothing because the gateway's store is the one that keeps it.
-        ctx = Context(annotation_writer=lambda *_: None, tenant_id="local",
+        ctx = Context(annotation_writer=lambda *_: None,
                       snapshot_version=getattr(self.live, "version", None) or "local") if note else None
         try:
             reply = await loop.run_in_executor(None, lambda: answer_locally(msg, graph, ctx))
@@ -514,8 +484,7 @@ class _Bridge:
     # ---- notes held during an outage ----------------------------------------- #
 
     def hold_note(self, msg: Dict[str, Any], reply: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
-        """Keep an ``annotate`` call the local graph accepted, and tell the
-        editor it is held, not saved. A refused call is returned unchanged."""
+        """Keep an ``annotate`` call the local graph accepted, and tell the editor it is held, not saved."""
         result = (reply or {}).get("result")
         if not isinstance(result, dict) or result.get("isError"):
             return reply
@@ -576,19 +545,7 @@ def bridge_stdio_ws(
     open_timeout: float = 10.0,
     live: Any = None,
 ) -> int:
-    """Bridge stdin/stdout JSON-RPC frames to a remote MCP-over-WS server.
-
-    ``auth_token`` goes in a ``Bearer`` header on the handshake. Transient
-    drops reconnect with exponential backoff and replay unanswered
-    requests; permanent ones (auth, subscription, missing snapshot, HTTP
-    4xx) exit instead of hammering the gateway. With ``live`` (a
-    :class:`~evariste.agent.local.LiveScanner`) the bridge also answers
-    ``rescan`` and source tools itself and watches files; a changed graph
-    is uploaded, the URL re-pinned to it, and the socket reconnected.
-
-    Stdin is read with ``run_in_executor(readline)``, not
-    ``connect_read_pipe``, which does not work on Windows. Returns an exit code.
-    """
+    """Bridge stdin/stdout JSON-RPC frames to a remote MCP-over-WS server."""
     try:
         import websockets
     except ImportError as e:   # pragma: no cover

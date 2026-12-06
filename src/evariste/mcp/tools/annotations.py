@@ -9,63 +9,18 @@ from typing import Any, Dict
 from evariste.mcp.context import Context, log_stderr
 from evariste.mcp.graph_ops import ensure_node
 
-# These tools let an LLM agent leave breadcrumbs that survive across
-# sessions: "this is the validator, I tested it", "this calls AWS in
-# a hot path", "TODO refactor". The persistence layer is wired by the
-# gateway (Store.put_annotations / Store.delete_annotation); single-
-# tenant / stdio deployments leave both ``annotation_writer`` and
-# ``annotation_deleter`` at None and the tools return a clear error.
-#
-# We always pin ``source="agent"`` here — an agent cannot pretend to
-# be a human or a detector. Same for the gateway's snapshot_version /
-# tenant_id: the handler reads them off ``ctx`` so a crafted payload
-# can't write to a different tenant.
+# These tools let an LLM agent leave breadcrumbs that survive across sessions: "this is the validator, I.
 
 
 _VALID_LABEL_RE = re.compile(r"^[a-z][a-z0-9_]{0,63}$")
 
 
 def tool_annotate(args: Dict[str, Any], ctx: Context) -> Dict[str, Any]:
-    """Persist one agent-authored annotation against a graph node OR
-    directed edge.
-
-    Node mode (``target`` and ``edge_kind`` both absent, the historical
-    shape): annotates the node identified by ``id``.
-
-    Edge mode (both ``target`` and ``edge_kind`` present): annotates
-    the directed edge ``id --[edge_kind]--> target``. Validates:
-
-    * both endpoints exist in the active graph,
-    * ``edge_kind`` is one of
-      :data:`evariste.graph.annotations.KNOWN_EDGE_KINDS`
-      (``call``, ``contains``, ``reads``, ``writes``, ``calls_http``).
-
-    Shared validation (both modes):
-
-    * ``label`` matches ``^[a-z][a-z0-9_]{0,63}$`` — same vocabulary
-      shape as detector labels (``http_gate``, ``external_io``).
-    * ``notes`` optional, capped at 1 KB (prevents 50 KB transcript
-      dumps into one row).
-    * ``confidence`` in [0.0, 1.0].
-
-    On success for node annotations, the row is appended to the
-    in-memory contextvar index so subsequent ``inspect`` calls in
-    the same WS session see it without a reconnect. Edge annotations
-    currently become visible on reconnect only — in-memory edge
-    mirror is a follow-up (see TODO on ``current_annotations``).
-    Crash-safety: writer runs first; only on success do we mutate
-    the in-memory mirror.
-    """
+    """Persist one agent-authored annotation against a graph node OR directed edge."""
     if ctx.annotation_writer is None:
-        raise ValueError(
-            "annotation persistence not configured (single-tenant "
-            "or dev deployment); the gateway must wire "
-            "Store.put_annotations into register_ws_route's "
-            "annotation_writer parameter")
-    if ctx.snapshot_version is None or ctx.tenant_id is None:
-        raise ValueError(
-            "no active snapshot bound to this connection — "
-            "annotations require a tenant + version context")
+        raise ValueError("annotation persistence not configured")
+    if ctx.snapshot_version is None:
+        raise ValueError("no active snapshot bound to this connection")
 
     # --- shared field validation ---------------------------------
     source_node = ensure_node(args["id"])
@@ -85,11 +40,7 @@ def tool_annotate(args: Dict[str, Any], ctx: Context) -> Dict[str, Any]:
         raise ValueError(
             f"confidence {confidence} out of range [0.0, 1.0]")
 
-    # --- edge vs node dispatch -----------------------------------
-    # Both ``target`` and ``edge_kind`` must be supplied together.
-    # Half-specified (one present, one absent) is almost certainly a
-    # typo — refuse rather than silently writing a node annotation
-    # that ignores the stray field, which would be surprising.
+    # edge vs node dispatch Both ``target`` and ``edge_kind`` must be supplied together.
     raw_target = args.get("target")
     raw_edge_kind = args.get("edge_kind")
     is_edge = raw_target is not None or raw_edge_kind is not None
@@ -115,20 +66,10 @@ def tool_annotate(args: Dict[str, Any], ctx: Context) -> Dict[str, Any]:
             source="agent",
             notes=notes,
         )
-        # Writer is polymorphic — the gateway closure dispatches on
-        # isinstance(ann, EdgeAnnotation) to pick the right store
-        # method. Keeps Context's DI surface minimal (one writer,
-        # not two).
-        ctx.annotation_writer(ctx.tenant_id, ctx.snapshot_version, ann)
+        # Writer is polymorphic — the gateway closure dispatches on isinstance(ann, EdgeAnnotation) to pick the.
+        ctx.annotation_writer(ctx.snapshot_version, ann)
 
-        # Same-session mirror: append so a subsequent ``trace`` /
-        # ``callers`` / ``callees`` in this connection sees the
-        # write without a reconnect. Mirrors the node-annotation
-        # behaviour above — key is the 3-tuple matching how the
-        # tool handlers below look up edge annotations.  No
-        # dedupe: the persistence layer collapses duplicates on
-        # the DB side via INSERT OR REPLACE, so the brief in-
-        # memory duplicate until reconnect is acceptable.
+        # Same-session mirror: append so a subsequent ``trace`` / ``callers`` / ``callees`` in this connection sees.
         try:
             from evariste.scanner.engine import current_edge_annotations
             idx = current_edge_annotations()
@@ -153,18 +94,9 @@ def tool_annotate(args: Dict[str, Any], ctx: Context) -> Dict[str, Any]:
         notes=notes,
     )
 
-    ctx.annotation_writer(ctx.tenant_id, ctx.snapshot_version, ann)
+    ctx.annotation_writer(ctx.snapshot_version, ann)
 
-    # In-memory mirror: append so a subsequent ``inspect`` in the
-    # same connection sees the write without a reconnect. We
-    # intentionally don't deduplicate — if the agent annotates the
-    # same (node, label) twice in one session, the persistence layer
-    # collapses them on the DB side (PK includes source, so the
-    # second INSERT OR REPLACE overwrites the first) but the in-
-    # memory list will briefly contain both until reconnect. That's
-    # acceptable: the duplicates are identical-shaped agent
-    # annotations on the same node, so an agent reading them sees a
-    # consistent (if slightly fatter) view.
+    # In-memory mirror: append so a subsequent ``inspect`` in the same connection sees the write without a.
     try:
         from evariste.scanner.engine import current_annotations
         idx = current_annotations()
@@ -180,34 +112,22 @@ def tool_annotate(args: Dict[str, Any], ctx: Context) -> Dict[str, Any]:
 
 
 def tool_forget(args: Dict[str, Any], ctx: Context) -> Dict[str, Any]:
-    """Retract a previously-written agent annotation.
-
-    Composite key is (node_id, label) — source is implicitly
-    ``"agent"`` because an agent retracting a detector- or human-
-    written row would be a privacy / authority violation. The
-    handler refuses with a clear error in that case (and the
-    underlying DELETE never matches anyway because we'd be passing
-    a different source).
-    """
+    """Retract a previously-written agent annotation."""
     if ctx.annotation_deleter is None:
         raise ValueError(
             "annotation persistence not configured; cannot forget")
-    if ctx.snapshot_version is None or ctx.tenant_id is None:
-        raise ValueError(
-            "no active snapshot bound to this connection")
+    if ctx.snapshot_version is None:
+        raise ValueError("no active snapshot bound to this connection")
     node_id = str(args["id"])
     label = str(args.get("label", "")).strip()
     if not _VALID_LABEL_RE.match(label):
         raise ValueError(f"invalid label {label!r}")
 
     removed = bool(ctx.annotation_deleter(
-        ctx.tenant_id, ctx.snapshot_version, node_id, label, "agent",
+        ctx.snapshot_version, node_id, label, "agent",
     ))
 
-    # Mirror the deletion into the in-memory index — same rationale
-    # as ``tool_annotate``. We only drop rows whose source is
-    # ``"agent"`` so we can't accidentally hide a detector label
-    # the agent thought was theirs.
+    # Mirror the deletion into the in-memory index — same rationale as ``tool_annotate``.
     try:
         from evariste.scanner.engine import current_annotations
         idx = current_annotations()
@@ -241,8 +161,8 @@ def tool_flag(args: Dict[str, Any], ctx: Context) -> Dict[str, Any]:
         "detail": (str(args.get("detail") or "")[:2000]) or None,
         "tool": (str(args.get("tool") or "")[:40]) or None,
     }
-    if ctx.flag_writer is not None and ctx.tenant_id:
-        flag_id = ctx.flag_writer(ctx.tenant_id, ctx.stream, ctx.snapshot_version, record)
+    if ctx.flag_writer is not None:
+        flag_id = ctx.flag_writer(ctx.stream, ctx.snapshot_version, record)
         stored = "gateway"
     else:
         import time

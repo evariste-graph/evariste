@@ -1,8 +1,4 @@
-"""Which browser origins may call the local server.
-
-An explicit ``EVARISTE_CORS_ORIGINS`` list wins. Otherwise localhost and
-loopback origins are allowed by one anchored regex.
-"""
+"""Which browser origins may call the local server."""
 
 from __future__ import annotations
 
